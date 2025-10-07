@@ -1,7 +1,7 @@
 import os
 import sys
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
-from network_config import NetworkConfig
+from ..shared.network_config import NetworkConfig
 
 class BSCConfig:
     # Get network configuration from centralized config
@@ -9,6 +9,7 @@ class BSCConfig:
     
     # Network Configuration
     CHAIN_ID = _network_config["chain_id"]
+    CHAIN_NAME = _network_config["chain_name"]
     RPC_URL = _network_config["rpc_url"]
     WSS_URL = _network_config["ws_url"]
     

@@ -1,0 +1,53 @@
+{
+	"compiler": {
+		"version": "0.8.30+commit.73712a01"
+	},
+	"language": "Solidity",
+	"output": {
+		"abi": [],
+		"devdoc": {
+			"kind": "dev",
+			"methods": {},
+			"version": 1
+		},
+		"userdoc": {
+			"kind": "user",
+			"methods": {},
+			"version": 1
+		}
+	},
+	"settings": {
+		"compilationTarget": {
+			"smart_contracts/ArbitrageMath.sol": "ArbitrageMath"
+		},
+		"evmVersion": "prague",
+		"libraries": {},
+		"metadata": {
+			"bytecodeHash": "ipfs"
+		},
+		"optimizer": {
+			"enabled": true,
+			"runs": 200
+		},
+		"remappings": []
+	},
+	"sources": {
+		"smart_contracts/ArbitrageMath.sol": {
+			"keccak256": "0xcf3a08b14763f6b10795b74eeee6b34be00ee12099085869b41695422a94604b",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://d241f2a159faad3889a8c7adaea75bb72c7e0807f869f33497a017d3aa319427",
+				"dweb:/ipfs/QmNQFHaiwaFm9ScHXYRNshqgxs4Dd3LYAPQaHFLVVvpJLv"
+			]
+		},
+		"smart_contracts/interfaces/IUniswapV3Quoter.sol": {
+			"keccak256": "0x39c6bcd472948d65ed1e31840f216fcb25ff8244da0b533a9901782606a8926f",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://0fb57845f161ae399df5001218c6fa85c7287c47b56f35a3ee3a4c28fdbce16c",
+				"dweb:/ipfs/QmWHNYeUCyqHMWceKoonHsNcz6f8HPHZ6bUoQnVx5TPtQx"
+			]
+		}
+	},
+	"version": 1
+}

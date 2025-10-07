@@ -6,17 +6,21 @@ from datetime import datetime
 
 from .engine import PolygonEngine
 from .config import PolygonConfig
-from .cross_arbitrage import PolygonCrossArbitrageEngine
-from .triangular_arbitrage import PolygonTriangularArbitrageEngine
-from .flashloan_engine import PolygonFlashLoanEngine
+from dex.shared.strategies.cross_arbitrage import CrossArbitrageEngine
+from dex.shared.strategies.triangular_arbitrage import TriangularArbitrageEngine
+from dex.shared.strategies.mempool_monitor import MempoolMonitor
+from dex.shared.executors.contract_executor import ContractExecutor
+from dex.shared.protocols.protocol_manager import ProtocolManager
+from dex.shared.token_discovery import EVMTokenDiscoveryService
+
 
 # Shared imports
 import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
-from models.arbitrage_models import ArbitrageOpportunity, ExecutionResult
-from utils import decide_execution_mode
-from telegram_notifier import DEXTelegramNotifier
+from dex.shared.models.arbitrage_models import ArbitrageOpportunity, ExecutionResult
+from dex.shared.utils.utils import decide_execution_mode
+from dex.shared.telegram_notifier import DEXTelegramNotifier
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +35,21 @@ class PolygonArbitrageService:
         # Core engine
         self.engine = PolygonEngine(self.config)
         
+        self.protocol_manager = ProtocolManager(self.engine, self.config)
+        self.contract_executor = ContractExecutor(self.engine, self.config)
+        
+        self.token_discovery = None
+        # Arbitrage engines
+        self.cross_arbitrage = None
+        self.triangular_arbitrage = None
+        self.mempool_monitor = None
+                
         # Telegram notifier for trade results
         self.telegram_notifier = DEXTelegramNotifier()
         
-        # Arbitrage engines
-        self.cross_arbitrage = PolygonCrossArbitrageEngine(self.engine, self.config)
-        self.triangular_arbitrage = PolygonTriangularArbitrageEngine(self.engine, self.config)
-        self.flash_loan = PolygonFlashLoanEngine(self.engine, self.config)
-        
         self.is_initialized = False
         self.last_health_check = datetime.now()
+        self.is_running = False
         
     async def initialize(self) -> None:
         """Initialize all components"""
@@ -50,11 +59,29 @@ class PolygonArbitrageService:
             # Initialize core engine
             await self.engine.initialize()
             
+            # Initialize protocol manager
+            await self.protocol_manager.initialize()
+            
+            # Initialize token discovery service
+            self.token_discovery = EVMTokenDiscoveryService(self.engine, self.config, self.protocol_manager.adapters)
+            await self.token_discovery.initialize()
+            await self.contract_executor.initialize()
+
             # Initialize arbitrage engines
+            self.cross_arbitrage = CrossArbitrageEngine(self.engine, self.config, self.protocol_manager, self.token_discovery, self.contract_executor)
+            self.triangular_arbitrage = TriangularArbitrageEngine(self.engine, self.config, self.protocol_manager, self.token_discovery, self.contract_executor)
+            self.mempool_monitor = MempoolMonitor(self.engine, self.config, self.protocol_manager, self.contract_executor)
+
             await self.cross_arbitrage.initialize()
             await self.triangular_arbitrage.initialize()
-            await self.flash_loan.initialize()
             
+            # Initialize mempool monitor
+            if self.config.MEMPOOL_MONITOR_ENABLED:
+                await self.mempool_monitor.initialize()
+                # Register callback to receive mempool opportunities
+                self.mempool_monitor.add_opportunity_callback(self._handle_mempool_opportunity)
+                logger.info("Mempool monitor initialized with callback")
+        
             self.is_initialized = True
             logger.info("Polygon Arbitrage Service initialized successfully")
             
@@ -62,60 +89,100 @@ class PolygonArbitrageService:
             logger.error(f"Failed to initialize Polygon Arbitrage Service: {e}")
             raise
     
+    async def start(self):
+        """Start the arbitrage service"""
+        try:
+            if self.is_running:
+                logger.warning("Service already running")
+                return
+            
+            self.is_running = True
+            logger.info("Starting Polygon arbitrage service...")
+            
+            # Start background tasks
+            tasks = [
+                asyncio.create_task(self.mempool_monitor.start_monitoring()),
+                asyncio.create_task(self.triangular_arbitrage.start_monitoring()),
+                asyncio.create_task(self.cross_arbitrage.start_price_monitoring()),
+                asyncio.create_task(self.scan_opportunities()),
+            ]
+            
+            # Wait for all tasks
+            await asyncio.gather(*tasks)
+            
+        except Exception as e:
+            logger.error(f"Error in Polygon service: {e}")
+            self.is_running = False
+
     async def scan_opportunities(self) -> List[ArbitrageOpportunity]:
         """Scan for all types of arbitrage opportunities"""
         if not self.is_initialized:
-            logger.warning("Polygon Service not initialized")
+            logger.warning("Service not initialized")
             return []
         
         try:
             all_opportunities = []
             
             # Get cross-exchange opportunities
-            cross_ops = await self.cross_arbitrage.scan_opportunities()
+            cross_ops = await self.engine.get_opportunities("cross_exchange")
             all_opportunities.extend(cross_ops)
             
             # Get triangular arbitrage opportunities
-            triangular_ops = await self.triangular_arbitrage.scan_opportunities()
+            triangular_ops = await self.engine.get_opportunities("triangular")
             all_opportunities.extend(triangular_ops)
             
-            # Get flash loan opportunities
-            flash_ops = await self.flash_loan.scan_opportunities()
-            all_opportunities.extend(flash_ops)
+            # Mempool opportunities are now handled via callbacks
+            # No need to poll - opportunities come through _handle_mempool_opportunity callback
             
             logger.info(f"Found {len(all_opportunities)} opportunities on Polygon")
             return all_opportunities
             
         except Exception as e:
-            logger.error(f"Error scanning Polygon opportunities: {e}")
+            logger.error(f"Error scanning opportunities: {e}")
             return []
+
+    async def _handle_mempool_opportunity(self, opportunity: ArbitrageOpportunity):
+        """Handle mempool opportunity from monitor callback"""
+        try:
+            logger.info(f"Received mempool opportunity: {opportunity.opportunity_id}")
+            
+            # Execute the opportunity immediately (mempool opportunities are time-critical)
+            result = await self.execute_opportunity(opportunity)
+            
+            if result.success:
+                logger.info(f"Successfully executed mempool opportunity: {opportunity.opportunity_id}, profit: ${result.profit_usd}")
+            else:
+                logger.warning(f"Failed to execute mempool opportunity: {opportunity.opportunity_id}, error: {result.error}")
+                
+        except Exception as e:
+            logger.error(f"Error handling Polygon mempool opportunity: {e}")
     
     async def execute_opportunity(self, opportunity: ArbitrageOpportunity) -> ExecutionResult:
-        """Execute a specific arbitrage opportunity with unified contract/flashloan/standard selection"""
+        """Execute an arbitrage opportunity with standardized execution mode logic"""
         if not self.is_initialized:
-            raise RuntimeError("Polygon Service not initialized")
+            raise RuntimeError("Service not initialized")
         
         try:
-            logger.info(f"Executing Polygon opportunity {opportunity.id} of type {opportunity.type}")
-
+            logger.info(f"Executing Polygon opportunity {opportunity.opportunity_id} of type {opportunity.strategy_type}")
+            
+            # Use standardized execution mode decision
             mode = decide_execution_mode(self, opportunity)
-
-            if mode == 'contract_executor':
-                if hasattr(self, 'contract_executor') and self.contract_executor:
-                    result = await self.contract_executor.execute_opportunity(opportunity)
-                else:
-                    result = await self.flash_loan.execute_opportunity(opportunity)
-            elif mode == 'flashloan_engine':
-                result = await self.flash_loan.execute_opportunity(opportunity)
+            
+            if opportunity.strategy_type == "cross":
+                result = await self.cross_arbitrage.execute_opportunity(opportunity, mode)
+            elif opportunity.strategy_type == "triangular":
+                result = await self.triangular_arbitrage.execute_opportunity(opportunity, mode)
+            elif opportunity.strategy_type == "mempool_backrun":
+                result = await self.mempool_monitor.execute_opportunity(opportunity)
             else:
-                if opportunity.type == "cross_exchange":
-                    result = await self.cross_arbitrage.execute_opportunity(opportunity)
-                elif opportunity.type == "triangular":
-                    result = await self.triangular_arbitrage.execute_opportunity(opportunity)
-                elif opportunity.type == "flash_loan":
-                    result = await self.flash_loan.execute_opportunity(opportunity)
-                else:
-                    raise ValueError(f"Unknown opportunity type: {opportunity.type}")
+                return ExecutionResult(
+                    opportunity_id=opportunity.opportunity_id,
+                    success=False,
+                    profit_usd=Decimal("0"),
+                    gas_cost_usd=Decimal("0"),
+                    execution_time=0.0,
+                    error=f"Unknown opportunity type: {opportunity.strategy_type}"
+                )
             
             # Send Telegram notification for completed trade
             if self.telegram_notifier and result:
@@ -124,9 +191,9 @@ class PolygonArbitrageService:
             return result
                 
         except Exception as e:
-            logger.error(f"Error executing Polygon opportunity {opportunity.id}: {e}")
+            logger.error(f"Error executing opportunity {opportunity.opportunity_id}: {e}")
             result = ExecutionResult(
-                opportunity_id=opportunity.id,
+                opportunity_id=opportunity.opportunity_id,
                 success=False,
                 profit_usd=Decimal("0"),
                 gas_cost_usd=Decimal("0"),
@@ -167,7 +234,7 @@ class PolygonArbitrageService:
             }
             
         except Exception as e:
-            logger.error(f"Polygon Health check failed: {e}")
+            logger.error(f"Health check failed: {e}")
             return {
                 "status": "unhealthy",
                 "error": str(e),
@@ -187,7 +254,7 @@ class PolygonArbitrageService:
             
             # Test wallet
             if self.engine.wallet_address:
-                balance = await self.engine.get_balance("0x0")  # MATIC balance
+                balance = await self.engine.get_balance("0x0")  # Matic balance
                 return {
                     "status": "healthy",
                     "wallet_address": self.engine.wallet_address,
@@ -204,7 +271,7 @@ class PolygonArbitrageService:
         components = {
             "cross_arbitrage": self.cross_arbitrage,
             "triangular_arbitrage": self.triangular_arbitrage,
-            "flash_loan": self.flash_loan
+            "mempool_monitor": self.mempool_monitor
         }
         
         health_status = {}
@@ -247,18 +314,29 @@ class PolygonArbitrageService:
         try:
             logger.info("Shutting down Polygon Arbitrage Service...")
             
+            # Shutdown components
+            if hasattr(self.mempool_monitor, 'shutdown'):
+                await self.mempool_monitor.shutdown()
+            
             # Close engine connections
             if self.engine:
-                await self.engine.shutdown()
+                if hasattr(self.engine, 'shutdown'):
+                    await self.engine.shutdown()
             
             self.is_initialized = False
             logger.info("Polygon Arbitrage Service shutdown complete")
             
         except Exception as e:
-            logger.error(f"Error during Polygon shutdown: {e}")
+            logger.error(f"Error during shutdown: {e}")
     
     async def restart(self) -> None:
         """Restart the service"""
         await self.shutdown()
         await self.initialize()
         logger.info("Polygon Arbitrage Service restarted")
+    
+    
+    
+    
+    
+    

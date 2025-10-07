@@ -94,26 +94,38 @@ class DEXArbitrageOrchestrator:
         # Import services dynamically based on availability
         services_to_init = []
         
+        # Advanced orchestrator uses arbitrage.py services (direct strategy access)
         # Try to import and add Ethereum service (most sophisticated)
         try:
             from ..ethereum_service.arbitrage import EthereumArbitrageService
             services_to_init.append(("ethereum", EthereumArbitrageService))
+            logger.info("Advanced orchestrator: Using Ethereum arbitrage.py service")
         except ImportError:
-            logger.warning("Ethereum service not available")
+            logger.warning("Ethereum arbitrage service not available")
         
-        # Try to import and add BSC service (basic)
+        # Try to import and add BSC service (now sophisticated with MEV protection)
         try:
             from ..bsc_service.arbitrage import BSCArbitrageService
             services_to_init.append(("bsc", BSCArbitrageService))
+            logger.info("Advanced orchestrator: Using BSC arbitrage.py service")
         except ImportError:
-            logger.warning("BSC service not available")
+            logger.warning("BSC arbitrage service not available")
         
-        # Try to import and add Polygon service (basic)
+        # Try to import and add Polygon service (now sophisticated with MEV protection)
         try:
             from ..polygon_service.arbitrage import PolygonArbitrageService
             services_to_init.append(("polygon", PolygonArbitrageService))
+            logger.info("Advanced orchestrator: Using Polygon arbitrage.py service")
         except ImportError:
-            logger.warning("Polygon service not available")
+            logger.warning("Polygon arbitrage service not available")
+        
+        # Try to import and add Solana service (if available)
+        try:
+            from ..solana_service.arbitrage import SolanaArbitrageService
+            services_to_init.append(("solana", SolanaArbitrageService))
+            logger.info("Advanced orchestrator: Using Solana arbitrage.py service")
+        except ImportError:
+            logger.warning("Solana arbitrage service not available")
         
         for chain_name, service_class in services_to_init:
             try:
@@ -132,25 +144,52 @@ class DEXArbitrageOrchestrator:
                 self.chain_status[chain_name] = ChainStatus.ERROR
     
     async def _opportunity_scanner(self) -> None:
-        """Continuously scan for arbitrage opportunities across all chains"""
-        logger.info("Starting opportunity scanner...")
+        """Continuously scan for arbitrage opportunities across all chains with MEV integration"""
+        logger.info("Starting advanced opportunity scanner with MEV integration...")
         
         while self.is_running:
             try:
                 # Scan each active blockchain service
                 all_opportunities = []
+                mev_opportunities = []
                 
                 for chain_name, service in self.blockchain_services.items():
                     if self.chain_status[chain_name] == ChainStatus.ACTIVE:
                         try:
-                            # Get cross-exchange arbitrage opportunities
+                            # Scan the 3 mandatory strategies
                             cross_opportunities = await service.cross_arbitrage.scan_opportunities()
-                            
-                            # Get triangular arbitrage opportunities  
                             triangular_opportunities = await service.triangular_arbitrage.scan_opportunities()
                             
                             all_opportunities.extend(cross_opportunities)
                             all_opportunities.extend(triangular_opportunities)
+                            
+                            # Scan mempool backrun strategy (third mandatory strategy)
+                            if hasattr(service, 'mempool_backrun') and service.mempool_backrun:
+                                try:
+                                    backrun_opportunities = await service.mempool_backrun.scan_opportunities()
+                                    all_opportunities.extend(backrun_opportunities)
+                                except Exception as e:
+                                    logger.debug(f"Error scanning {chain_name} mempool backrun: {e}")
+                            
+                            # Check mempool monitor health (MEV detection tool, not strategy)
+                            if hasattr(service, 'mempool_monitor') and service.mempool_monitor:
+                                try:
+                                    mempool_status = await service.mempool_monitor.get_health_status()
+                                    if mempool_status.get("status") == "monitoring":
+                                        logger.debug(f"{chain_name} mempool monitor active: {mempool_status['processed_transactions']} txs processed")
+                                except Exception as e:
+                                    logger.debug(f"Error checking {chain_name} mempool monitor: {e}")
+                            
+                            # Mark opportunities eligible for flash loan enhancement
+                            if hasattr(service, 'flashloan_enhancer') or hasattr(service, 'flashloan_engine'):
+                                for opp in all_opportunities:
+                                    if opp.profit_usd >= Decimal("100"):  # $100 threshold
+                                        opp.flash_loan_eligible = True
+                                        logger.debug(f"Opportunity {opp.opportunity_id} marked for flash loan enhancement")
+                            
+                            # Check contract executor availability (execution enhancer, not strategy)
+                            if hasattr(service, 'contract_executor') and service.contract_executor:
+                                logger.debug(f"{chain_name} contract executor available for enhanced execution")
                             
                         except Exception as e:
                             logger.error(f"Error scanning {chain_name}: {e}")
@@ -213,25 +252,28 @@ class DEXArbitrageOrchestrator:
                 await asyncio.sleep(5)
     
     async def _execute_opportunity(self, execution_id: str, opportunity: ArbitrageOpportunity) -> ExecutionResult:
-        """Execute a single arbitrage opportunity"""
+        """Execute a single arbitrage opportunity with sophisticated execution mode selection"""
         try:
-            logger.info(f"Executing opportunity {opportunity.id} ({execution_id})")
+            logger.info(f"Executing opportunity {opportunity.id} ({execution_id}) on {opportunity.chain}")
             
             # Get the appropriate service for execution
             service = self.blockchain_services.get(opportunity.chain)
             if not service:
                 raise ValueError(f"No service available for chain: {opportunity.chain}")
             
-            # Execute through coordination layer
+            # Use unified execution mode system
             result = await self.execution_coordinator.execute_opportunity(
                 service, opportunity
             )
+            logger.info(f"Execution result: Success={result.success}, Profit=${result.profit_usd}, Mode=unified")
             
-            # Log result
+            # Enhanced logging with execution details
             if result.success:
-                logger.info(f"Successfully executed {execution_id}: Profit ${result.profit_usd}")
+                logger.info(f"✅ Successfully executed {execution_id}: Profit ${result.profit_usd}, Gas ${result.gas_cost_usd}, Time {result.execution_time:.2f}s")
+                if hasattr(result, 'transaction_hashes') and result.transaction_hashes:
+                    logger.info(f"Transaction hashes: {result.transaction_hashes}")
             else:
-                logger.warning(f"Failed to execute {execution_id}: {result.error}")
+                logger.warning(f"❌ Failed to execute {execution_id}: {result.error}")
             
             return result
             

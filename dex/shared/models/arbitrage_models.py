@@ -20,6 +20,19 @@ class DexPair:
     fee_tier: Optional[int] = None  # For V3 pools
 
 @dataclass
+class SwapQuote:
+    """Quote for a token swap from a DEX protocol adapter"""
+    amount_in: Decimal
+    amount_out: Decimal
+    price_impact: Decimal
+    gas_cost: Decimal
+    protocol: str
+    route: List[str]  # Token addresses in the swap path
+    fee_tier: Optional[int] = None  # For V3 protocols
+    estimated_gas: Optional[int] = None
+    slippage_tolerance: Optional[Decimal] = None
+
+@dataclass
 class ArbitrageOpportunity:
     opportunity_id: str
     strategy_type: str  # "cross", "triangular", "mempool_backrun"

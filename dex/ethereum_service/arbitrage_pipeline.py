@@ -9,46 +9,50 @@ import json
 import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
-from models.arbitrage_models import ArbitrageOpportunity, ExecutionResult
+from dex.shared.models.arbitrage_models import ArbitrageOpportunity, ExecutionResult
 
 # Import local modules
 from .config import EthereumConfig
 from .engine import EthereumEngine
-from .cross_arbitrage import CrossArbitrageEngine
-from .triangular_arbitrage import TriangularArbitrageEngine
-from .mempool_monitor import MempoolMonitor
-from .flashloan_engine import FlashLoanEngine
-from .contract_executor import ContractExecutor
-from .token_discovery import TokenDiscoveryService
+from dex.shared.strategies.cross_arbitrage import CrossArbitrageEngine
+from dex.shared.strategies.triangular_arbitrage import TriangularArbitrageEngine
+from dex.shared.strategies.mempool_monitor import MempoolMonitor
+from dex.shared.executors.contract_executor import ContractExecutor
+from dex.shared.protocols.protocol_manager import ProtocolManager
+from dex.shared.token_discovery import EVMTokenDiscoveryService
+from dex.shared.telegram_notifier import DEXTelegramNotifier
+
 
 logger = logging.getLogger(__name__)
 
-class ArbitragePipeline:
-    """Unified execution pipeline for all arbitrage strategies"""
+class EthereumArbitragePipeline:
+    """Unified execution pipeline for all Ethereum arbitrage strategies"""
     
-    def __init__(self, 
-                 config: EthereumConfig,
-                 engine: EthereumEngine,
-                 cross_arbitrage: CrossArbitrageEngine,
-                 triangular_arbitrage: TriangularArbitrageEngine,
-                 mempool_monitor: MempoolMonitor,
-                 flashloan_engine: FlashLoanEngine,
-                 contract_executor: ContractExecutor,
-                 token_discovery: TokenDiscoveryService):
+    def __init__(
+        self,
+        engine: EthereumEngine,
+        config: EthereumConfig,
+        protocol_manager: ProtocolManager,
+        contract_executor: ContractExecutor,
+        token_discovery: EVMTokenDiscoveryService,
+        cross_arbitrage: CrossArbitrageEngine,
+        triangular_arbitrage: TriangularArbitrageEngine,
+        mempool_monitor: MempoolMonitor,
+    ):
         
         self.config = config
         self.engine = engine
+        self.contract_executor = contract_executor
+        self.token_discovery = token_discovery
         self.cross_arbitrage = cross_arbitrage
         self.triangular_arbitrage = triangular_arbitrage
         self.mempool_monitor = mempool_monitor
-        self.flashloan_engine = flashloan_engine
-        self.contract_executor = contract_executor
-        self.token_discovery = token_discovery
+
+        self.telegram_notifier = DEXTelegramNotifier()
         
         # Execution settings
         self.min_profit_threshold = Decimal(str(config.MIN_PROFIT_THRESHOLD))
         self.max_trade_size = Decimal(str(config.MAX_TRADE_SIZE_ETH))
-        self.slippage_tolerance = Decimal(str(config.SLIPPAGE_TOLERANCE))
         
         # Opportunity queues
         self.cross_opportunities = asyncio.Queue()
@@ -113,7 +117,7 @@ class ArbitragePipeline:
                 active_pairs = await self.token_discovery.get_active_pairs()
                 
                 # Scan for opportunities
-                opportunities = await self.cross_arbitrage.scan_opportunities()
+                opportunities = await self.cross_arbitrage.scan_opportunities(active_pairs)
                 
                 # Filter and queue profitable opportunities
                 for opportunity in opportunities:
@@ -188,10 +192,12 @@ class ArbitragePipeline:
                 
                 # Execute the opportunity
                 self.execution_stats["cross"]["attempts"] += 1
-                result = await self._execute_cross_arbitrage(opportunity)
+                
+                # Use standardized execution mode methods
+                result = await self.execute_opportunity(opportunity)
                 
                 # Update stats
-                if result["status"] == "success":
+                if result.success:
                     self.execution_stats["cross"]["successes"] += 1
                     self.execution_stats["cross"]["profit"] += Decimal(str(result["profit_realized"]))
                 else:
@@ -203,8 +209,8 @@ class ArbitragePipeline:
                 
                 # Send Telegram notification for completed trade
                 if self.telegram_notifier:
-                    execution_result = self._convert_to_execution_result(opportunity, result)
-                    await self.telegram_notifier.send_trade_result(opportunity, execution_result)
+                    # execution_result = await self._convert_to_execution_result(opportunity, result)
+                    await self.telegram_notifier.send_trade_result(opportunity, result)
                     
             except Exception as e:
                 logger.error(f"Error processing cross opportunity: {e}")
@@ -225,10 +231,12 @@ class ArbitragePipeline:
                 
                 # Execute the opportunity
                 self.execution_stats["triangular"]["attempts"] += 1
-                result = await self._execute_triangular_arbitrage(opportunity)
+                
+                # Use standardized execution mode methods
+                result = await self.execute_opportunity(opportunity)
                 
                 # Update stats
-                if result["status"] == "success":
+                if result.success:
                     self.execution_stats["triangular"]["successes"] += 1
                     self.execution_stats["triangular"]["profit"] += Decimal(str(result["profit_realized"]))
                 else:
@@ -240,8 +248,8 @@ class ArbitragePipeline:
                 
                 # Send Telegram notification for completed trade
                 if self.telegram_notifier:
-                    execution_result = self._convert_to_execution_result(opportunity, result)
-                    await self.telegram_notifier.send_trade_result(opportunity, execution_result)
+                    # execution_result = await self._convert_to_execution_result(opportunity, result)
+                    await self.telegram_notifier.send_trade_result(opportunity, result)
                     
             except Exception as e:
                 logger.error(f"Error processing triangular opportunity: {e}")
@@ -256,10 +264,10 @@ class ArbitragePipeline:
                 
                 # Execute the opportunity (mempool opportunities need immediate execution)
                 self.execution_stats["mempool"]["attempts"] += 1
-                result = await self._execute_mempool_arbitrage(opportunity)
+                result = await self.execute_opportunity(opportunity)
                 
                 # Update stats
-                if result["status"] == "success":
+                if result.success:
                     self.execution_stats["mempool"]["successes"] += 1
                     self.execution_stats["mempool"]["profit"] += Decimal(str(result["profit_realized"]))
                 else:
@@ -271,154 +279,75 @@ class ArbitragePipeline:
                 
                 # Send Telegram notification for completed trade
                 if self.telegram_notifier:
-                    execution_result = self._convert_to_execution_result(opportunity, result)
-                    await self.telegram_notifier.send_trade_result(opportunity, execution_result)
+                    # execution_result = await self._convert_to_execution_result(opportunity, result)
+                    await self.telegram_notifier.send_trade_result(opportunity, result)
                     
             except Exception as e:
                 logger.error(f"Error processing mempool opportunity: {e}")
                 await asyncio.sleep(0.1)  # Minimal wait for mempool opportunities
     
-    async def _execute_cross_arbitrage(self, opportunity: ArbitrageOpportunity) -> Dict[str, Any]:
-        """Execute cross-exchange arbitrage opportunity"""
+    async def execute_opportunity(self, opportunity: ArbitrageOpportunity) -> ExecutionResult:
+        """Execute an arbitrage opportunity with standardized execution mode logic"""
+        
         try:
-            logger.info(f"Executing cross arbitrage: {opportunity.opportunity_id}")
+            logger.info(f"Executing Ethereum opportunity {opportunity.opportunity_id} of type {opportunity.strategy_type}")
             
-            # Prepare contract parameters
-            params = {
-                "tokenA": opportunity.tokens_path[0].address,
-                "tokenB": opportunity.tokens_path[1].address,
-                "amountIn": self.engine.w3.to_wei(self.max_trade_size, 'ether'),
-                "buyRouter": opportunity.dex_path[0].router_address,
-                "sellRouter": opportunity.dex_path[1].router_address,
-                "buyFee": 3000,  # Default fee for V3, ignored for V2
-                "sellFee": 3000,  # Default fee for V3, ignored for V2
-                "useFlashLoan": True,
-                "flashLoanProvider": self.config.AAVE_LENDING_POOL,
-                "minProfit": self.engine.w3.to_wei(float(self.min_profit_threshold) / 100 * float(self.max_trade_size), 'ether')
-            }
+            # Use standardized execution mode decision
+            mode = decide_execution_mode(self, opportunity)
             
-            # Execute via contract
-            tx_hash = await self.contract_executor.execute_arbitrage(params)
+            if opportunity.strategy_type == "cross":
+                result = await self.cross_arbitrage.execute_opportunity(opportunity, mode)
+            elif opportunity.strategy_type == "triangular":
+                result = await self.triangular_arbitrage.execute_opportunity(opportunity, mode)
+            elif opportunity.strategy_type == "mempool_backrun":
+                result = await self.mempool_monitor.execute_opportunity(opportunity)
+            else:
+                return ExecutionResult(
+                    opportunity_id=opportunity.opportunity_id,
+                    success=False,
+                    profit_usd=Decimal("0"),
+                    gas_cost_usd=Decimal("0"),
+                    execution_time=0.0,
+                    error=f"Unknown opportunity type: {opportunity.strategy_type}"
+                )
             
-            # Wait for transaction receipt
-            receipt = await self.engine.w3.eth.wait_for_transaction_receipt(tx_hash)
-            
-            # Parse events to get profit
-            profit = await self.contract_executor.get_profit_from_receipt(receipt)
-            
-            return {
-                "status": "success" if receipt.status == 1 else "failed",
-                "tx_hash": tx_hash.hex(),
-                "profit_realized": self.engine.w3.from_wei(profit, 'ether'),
-                "gas_used": receipt.gasUsed
-            }
-            
+            return result
+                
         except Exception as e:
-            logger.error(f"Error executing cross arbitrage: {e}")
-            return {
-                "status": "failed",
-                "error": str(e)
-            }
+            logger.error(f"Error executing opportunity {opportunity.opportunity_id}: {e}")
+            result = ExecutionResult(
+                opportunity_id=opportunity.opportunity_id,
+                success=False,
+                profit_usd=Decimal("0"),
+                gas_cost_usd=Decimal("0"),
+                execution_time=0.0,
+                error=str(e)
+            )
+            
+            return result
     
-    async def _execute_triangular_arbitrage(self, opportunity: ArbitrageOpportunity) -> Dict[str, Any]:
-        """Execute triangular arbitrage opportunity"""
+    def _normalize_execution_result_dict(self, exec_res: ExecutionResult) -> Dict[str, Any]:
+        """Normalize an ExecutionResult into the dict schema used by pipeline internals."""
         try:
-            logger.info(f"Executing triangular arbitrage: {opportunity.opportunity_id}")
-            
-            # Prepare contract parameters
-            params = {
-                "path": [token.address for token in opportunity.tokens_path],
-                "routers": [dex.router_address for dex in opportunity.dex_path],
-                "fees": [3000] * len(opportunity.dex_path),  # Default fees
-                "amountIn": self.engine.w3.to_wei(self.max_trade_size, 'ether'),
-                "minProfitAmount": self.engine.w3.to_wei(float(self.min_profit_threshold) / 100 * float(self.max_trade_size), 'ether'),
-                "flashLoanProvider": 1  # 0 = none, 1 = Aave, 2 = Balancer
-            }
-            
-            # Execute via contract
-            tx_hash = await self.contract_executor.execute_triangular_arbitrage(params)
-            
-            # Wait for transaction receipt
-            receipt = await self.engine.w3.eth.wait_for_transaction_receipt(tx_hash)
-            
-            # Parse events to get profit
-            profit = await self.contract_executor.get_profit_from_receipt(receipt)
-            
+            if not exec_res:
+                return {"status": "failed", "error": "No result"}
+            status = "success" if getattr(exec_res, 'success', False) else "failed"
+            tx_hashes = getattr(exec_res, 'transaction_hashes', None)
+            tx_hash = tx_hashes[0] if isinstance(tx_hashes, list) and tx_hashes else getattr(exec_res, 'transaction_hash', None)
+            profit_usd = getattr(exec_res, 'profit_usd', 0)
+            gas_cost_usd = getattr(exec_res, 'gas_cost_usd', 0)
+            error = getattr(exec_res, 'error', None) or getattr(exec_res, 'error_message', None)
             return {
-                "status": "success" if receipt.status == 1 else "failed",
-                "tx_hash": tx_hash.hex(),
-                "profit_realized": self.engine.w3.from_wei(profit, 'ether'),
-                "gas_used": receipt.gasUsed
+                "status": status,
+                "tx_hash": tx_hash,
+                "profit_realized": Decimal(str(profit_usd / 2500)) if profit_usd else Decimal("0"),  # Convert USD to ETH
+                "gas_used": 0,  # not always available
+                "error": error
             }
-            
         except Exception as e:
-            logger.error(f"Error executing triangular arbitrage: {e}")
-            return {
-                "status": "failed",
-                "error": str(e)
-            }
+            logger.error(f"Error normalizing ExecutionResult: {e}")
+            return {"status": "failed", "error": str(e)}
     
-    async def _execute_mempool_arbitrage(self, opportunity: ArbitrageOpportunity) -> Dict[str, Any]:
-        """Execute mempool backrun arbitrage opportunity"""
-        try:
-            logger.info(f"Executing mempool arbitrage: {opportunity.opportunity_id}")
-            
-            # Prepare contract parameters
-            params = {
-                "targetTxHash": opportunity.metadata.get("target_tx_hash"),
-                "path": [token.address for token in opportunity.tokens_path],
-                "routers": [dex.router_address for dex in opportunity.dex_path],
-                "fees": [3000] * len(opportunity.dex_path),  # Default fees
-                "amountIn": self.engine.w3.to_wei(self.max_trade_size, 'ether'),
-                "minProfitAmount": self.engine.w3.to_wei(float(self.min_profit_threshold) / 100 * float(self.max_trade_size), 'ether'),
-                "flashLoanProvider": 1,  # 0 = none, 1 = Aave, 2 = Balancer
-                "maxGasPrice": self.engine.w3.to_wei(self.config.MAX_GAS_PRICE_GWEI, 'gwei')
-            }
-            
-            # Execute via contract
-            tx_hash = await self.contract_executor.execute_backrun_arbitrage(params)
-            
-            # Wait for transaction receipt
-            receipt = await self.engine.w3.eth.wait_for_transaction_receipt(tx_hash)
-            
-            # Parse events to get profit
-            profit = await self.contract_executor.get_profit_from_receipt(receipt)
-            
-            return {
-                "status": "success" if receipt.status == 1 else "failed",
-                "tx_hash": tx_hash.hex(),
-                "profit_realized": self.engine.w3.from_wei(profit, 'ether'),
-                "gas_used": receipt.gasUsed
-            }
-            
-        except Exception as e:
-            logger.error(f"Error executing mempool arbitrage: {e}")
-            return {
-                "status": "failed",
-                "error": str(e)
-            }
-    
-    def _convert_to_execution_result(self, opportunity: ArbitrageOpportunity, result: Dict[str, Any]) -> ExecutionResult:
-        """Convert execution result dictionary to ExecutionResult model for Telegram notification"""
-        from datetime import datetime
-        
-        success = result.get("status") == "success"
-        
-        execution_result = ExecutionResult(
-            success=success,
-            timestamp=datetime.utcnow(),
-            transaction_hash=result.get("tx_hash"),
-            gas_cost=result.get("gas_used", 0) * 0.00000002,  # Rough gas cost estimate in USD
-            error_message=result.get("error") if not success else None
-        )
-        
-        # Add profit information if successful
-        if success and "profit_realized" in result:
-            # Rough ETH to USD conversion (should use real price feed in production)
-            eth_price_usd = 2000  # Placeholder - should get from price oracle
-            execution_result.profit_usd = float(result["profit_realized"]) * eth_price_usd
-        
-        return execution_result
 
     def get_stats(self) -> Dict[str, Any]:
         """Get execution statistics"""
@@ -445,3 +374,146 @@ class ArbitragePipeline:
                                 self.execution_stats["triangular"]["profit"] + 
                                 self.execution_stats["mempool"]["profit"])
         }
+    
+    async def execute_opportunity_by_id(self, opportunity_id: str) -> ExecutionResult:
+        """Execute a specific opportunity by ID"""
+        try:
+            # Find opportunity in queues
+            opportunity = None
+            
+            # Check cross opportunities
+            temp_cross_opportunities = []
+            while not self.cross_opportunities.empty():
+                opp = await self.cross_opportunities.get()
+                if opp.opportunity_id == opportunity_id:
+                    opportunity = opp
+                    # Put back other opportunities
+                    for temp_opp in temp_cross_opportunities:
+                        await self.cross_opportunities.put(temp_opp)
+                    break
+                temp_cross_opportunities.append(opp)
+            
+            # Put back opportunities if not found
+            for temp_opp in temp_cross_opportunities:
+                await self.cross_opportunities.put(temp_opp)
+            
+            if not opportunity:
+                # Check triangular opportunities
+                temp_triangular_opportunities = []
+                while not self.triangular_opportunities.empty():
+                    opp = await self.triangular_opportunities.get()
+                    if opp.opportunity_id == opportunity_id:
+                        opportunity = opp
+                        # Put back other opportunities
+                        for temp_opp in temp_triangular_opportunities:
+                            await self.triangular_opportunities.put(temp_opp)
+                        break
+                    temp_triangular_opportunities.append(opp)
+                
+                # Put back opportunities if not found
+                for temp_opp in temp_triangular_opportunities:
+                    await self.triangular_opportunities.put(temp_opp)
+            
+            if not opportunity:
+                # Check mempool opportunities
+                temp_mempool_opportunities = []
+                while not self.mempool_opportunities.empty():
+                    opp = await self.mempool_opportunities.get()
+                    if opp.opportunity_id == opportunity_id:
+                        opportunity = opp
+                        # Put back other opportunities
+                        for temp_opp in temp_mempool_opportunities:
+                            await self.mempool_opportunities.put(temp_opp)
+                        break
+                    temp_mempool_opportunities.append(opp)
+                
+                # Put back opportunities if not found
+                for temp_opp in temp_mempool_opportunities:
+                    await self.mempool_opportunities.put(temp_opp)
+            
+            if not opportunity:
+                return ExecutionResult(
+                    opportunity_id=opportunity_id,
+                    success=False,
+                    profit_usd=Decimal("0"),
+                    gas_cost_usd=Decimal("0"),
+                    execution_time=0.0,
+                    error=f"Opportunity {opportunity_id} not found"
+                )
+            
+            # Execute based on opportunity type
+            if opportunity.strategy_type == "cross_exchange":
+                result = await self.cross_arbitrage.execute_opportunity(opportunity)
+            elif opportunity.strategy_type == "triangular":
+                result = await self.triangular_arbitrage.execute_opportunity(opportunity)
+            elif opportunity.strategy_type == "mempool":
+                result = await self.mempool_monitor.execute_opportunity(opportunity)
+            else:
+                return ExecutionResult(
+                    opportunity_id=opportunity_id,
+                    success=False,
+                    profit_usd=Decimal("0"),
+                    gas_cost_usd=Decimal("0"),
+                    execution_time=0.0,
+                    error=f"Unknown opportunity type: {opportunity.strategy_type}"
+                )
+            
+            # Convert dict result to ExecutionResult
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error executing opportunity {opportunity_id}: {e}")
+            return ExecutionResult(
+                opportunity_id=opportunity_id,
+                success=False,
+                profit_usd=Decimal("0"),
+                gas_cost_usd=Decimal("0"),
+                execution_time=0.0,
+                error=str(e)
+            )
+    
+    async def get_current_opportunities(self) -> List[ArbitrageOpportunity]:
+        """Get all current opportunities from all queues"""
+        opportunities = []
+        
+        try:
+            # Get opportunities from cross queue
+            temp_cross = []
+            while not self.cross_opportunities.empty():
+                opp = await self.cross_opportunities.get()
+                opportunities.append(opp)
+                temp_cross.append(opp)
+            
+            # Put back cross opportunities
+            for opp in temp_cross:
+                await self.cross_opportunities.put(opp)
+            
+            # Get opportunities from triangular queue
+            temp_triangular = []
+            while not self.triangular_opportunities.empty():
+                opp = await self.triangular_opportunities.get()
+                opportunities.append(opp)
+                temp_triangular.append(opp)
+            
+            # Put back triangular opportunities
+            for opp in temp_triangular:
+                await self.triangular_opportunities.put(opp)
+            
+            # Get opportunities from mempool queue
+            temp_mempool = []
+            while not self.mempool_opportunities.empty():
+                opp = await self.mempool_opportunities.get()
+                opportunities.append(opp)
+                temp_mempool.append(opp)
+            
+            # Put back mempool opportunities
+            for opp in temp_mempool:
+                await self.mempool_opportunities.put(opp)
+            
+            return opportunities
+            
+        except Exception as e:
+            logger.error(f"Error getting current opportunities: {e}")
+            return []
+    
+    

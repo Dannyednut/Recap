@@ -1,4 +1,5 @@
 import asyncio
+import imp
 import logging
 import time
 from decimal import Decimal
@@ -12,8 +13,9 @@ import os
 
 # Add shared modules to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
-from base_engine import BaseEngine
-from models.arbitrage_models import ExecutionResult
+from ..shared.base_engine import BaseEngine
+from ..shared.models.arbitrage_models import ExecutionResult
+from ..shared.erc20_helper import ERC20Helper
 
 from .config import BSCConfig
 
@@ -27,6 +29,7 @@ class BSCEngine(BaseEngine):
         self.w3: Optional[AsyncWeb3] = None
         self.account: Optional[Account] = None
         self.wallet_address: Optional[str] = None
+        self.erc20_helper: Optional[ERC20Helper] = None
         self.opportunities_cache = {}  # Store detected opportunities
         
     async def initialize(self) -> bool:
@@ -43,6 +46,7 @@ class BSCEngine(BaseEngine):
             if self.config.PRIVATE_KEY:
                 self.account = Account.from_key(self.config.PRIVATE_KEY)
                 self.wallet_address = self.account.address
+                self.erc20_helper = ERC20Helper(self.w3, self.wallet_address)
                 logger.info(f"BSC Wallet initialized: {self.wallet_address}")
             
             # Verify network
@@ -64,37 +68,18 @@ class BSCEngine(BaseEngine):
             if not target_wallet:
                 raise ValueError("No wallet address provided")
             
-            # BNB balance
-            if token_address.lower() == "0x0" or token_address.upper() == "BNB":
-                balance_wei = await self.w3.eth.get_balance(target_wallet)
-                return Decimal(from_wei(balance_wei, 'ether'))
+            if self.erc20_helper:
+                return await self.erc20_helper.get_balance(token_address)
             else:
-                # ERC20 token balance (using standard ERC20 ABI)
-                erc20_abi = [
-                    {
-                        "constant": True,
-                        "inputs": [{"name": "_owner", "type": "address"}],
-                        "name": "balanceOf",
-                        "outputs": [{"name": "balance", "type": "uint256"}],
-                        "type": "function"
-                    },
-                    {
-                        "constant": True,
-                        "inputs": [],
-                        "name": "decimals",
-                        "outputs": [{"name": "", "type": "uint8"}],
-                        "type": "function"
-                    }
-                ]
-                
-                contract = self.w3.eth.contract(address=Web3.to_checksum_address(token_address), abi=erc20_abi)
-                balance_wei = await contract.functions.balanceOf(target_wallet).call()
-                decimals = await contract.functions.decimals().call()
-                
-                return Decimal(balance_wei) / Decimal(10 ** decimals)
-                
+                # Fallback for ETH only
+                if token_address.lower() == "0x0" or token_address.upper() == "ETH":
+                    balance_wei = await self.w3.eth.get_balance(target_wallet)
+                    return Decimal(from_wei(balance_wei, 'ether'))
+                else:
+                    logger.warning("ERC20Helper not initialized, cannot get token balance")
+                    return Decimal("0")
         except Exception as e:
-            logger.error(f"Error getting BSC balance for {token_address}: {e}")
+            logger.error(f"Error getting balance for {token_address}: {e}")
             return Decimal("0")
     
     async def get_gas_price(self) -> Dict[str, int]:
@@ -122,6 +107,22 @@ class BSCEngine(BaseEngine):
                 "type": "legacy"
             }
     
+    async def approve_spender(self, token: str, owner: str, spender: str, amount: int) -> str:
+        """Ensure allowance is enough; approve spender if needed."""
+        try:
+            allowance = await self.erc20_helper.get_allowance(token, spender)
+            if allowance < amount:
+                tx = await self.erc20_helper.build_approve_transaction(token, spender, amount)
+                tx_hash = await self.send_transaction(tx)
+                logger.info(f"Approved {spender} to spend {amount} of {token}")
+                return tx_hash
+
+            return None  # Already enough allowance
+                
+        except Exception as e:
+            logger.error(f"approve_spender failed for {token}: {e}")
+            raise
+
     async def estimate_gas(self, transaction: Dict[str, Any]) -> int:
         """Estimate gas for transaction"""
         try:
@@ -397,6 +398,8 @@ class BSCEngine(BaseEngine):
             if 'nonce' not in tx:
                 tx['nonce'] = await self.w3.eth.get_transaction_count(self.wallet_address)
             
+            if 'gasPrice' not in tx:
+                tx['gasPrice'] = await self.get_gas_price()
             # Sign and send transaction
             signed_txn = self.account.sign_transaction(tx)
             tx_hash = await self.w3.eth.send_raw_transaction(signed_txn.rawTransaction)

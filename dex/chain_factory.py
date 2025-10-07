@@ -22,6 +22,20 @@ class ChainFactory:
     }
     
     @classmethod
+    def _get_config_class_name(cls, chain_id: str) -> str:
+        """Get the correct config class name for a chain"""
+        if chain_id == "bsc":
+            return "BSCConfig"
+        elif chain_id == "ethereum":
+            return "EthereumConfig"
+        elif chain_id == "polygon":
+            return "PolygonConfig"
+        elif chain_id == "solana":
+            return "SolanaConfig"
+        else:
+            return f"{chain_id.capitalize()}Config"
+    
+    @classmethod
     def create_engine(cls, chain_id: str, config: Dict[str, Any]) -> Optional[BaseEngine]:
         """Create a chain-specific engine"""
         try:
@@ -34,12 +48,22 @@ class ChainFactory:
             module = importlib.import_module(f"{module_path}.engine")
             
             # Get the engine class
-            engine_class_name = f"{chain_id.capitalize()}Engine"
+            if chain_id == "bsc":
+                engine_class_name = "BSCEngine"
+            elif chain_id == "ethereum":
+                engine_class_name = "EthereumEngine"
+            elif chain_id == "polygon":
+                engine_class_name = "PolygonEngine"
+            elif chain_id == "solana":
+                engine_class_name = "SolanaEngine"
+            else:
+                engine_class_name = f"{chain_id.capitalize()}Engine"
+            
             engine_class = getattr(module, engine_class_name)
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
             
             # Check if config class needs instantiation or is static
@@ -59,11 +83,7 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_arbitrage_strategy(cls, 
-                                 chain_id: str, 
-                                 strategy_type: str, 
-                                 engine: BaseEngine, 
-                                 config: Dict[str, Any]) -> Optional[BaseArbitrageStrategy]:
+    def create_arbitrage_strategy(cls, chain_id: str, strategy_type: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[BaseArbitrageStrategy]:
         """Create a chain-specific arbitrage strategy"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
@@ -73,23 +93,21 @@ class ChainFactory:
             # Import the chain-specific module
             module_path = cls.SUPPORTED_CHAINS[chain_id]
             
-            # Determine the strategy module based on type
+            # Map strategy types to module names
             if strategy_type == "cross":
-                strategy_module = f"{module_path}.cross_arbitrage"
+                module_name = "cross_arbitrage"
             elif strategy_type == "triangular":
-                strategy_module = f"{module_path}.triangular_arbitrage"
+                module_name = "triangular_arbitrage"
+            elif strategy_type == "mempool_backrun":
+                module_name = "mempool_monitor"
             else:
-                logger.error(f"Unsupported strategy type: {strategy_type}")
-                return None
+                module_name = f"{strategy_type}_arbitrage"
             
-            # Import the strategy module
-            module = importlib.import_module(strategy_module)
+            module = importlib.import_module(f"{module_path}.{module_name}")
             
-            # Get the strategy class - use correct naming convention
-            if strategy_type == "cross":
-                strategy_class_name = "CrossArbitrageEngine"
-            elif strategy_type == "triangular":
-                strategy_class_name = "TriangularArbitrageEngine"
+            # Get the strategy class
+            if strategy_type == "mempool_backrun":
+                strategy_class_name = "MempoolMonitor"
             else:
                 strategy_class_name = f"{chain_id.capitalize()}{strategy_type.capitalize()}Arbitrage"
             
@@ -97,8 +115,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -116,10 +135,7 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_mempool_monitor(cls, 
-                              chain_id: str, 
-                              engine: BaseEngine, 
-                              config: Dict[str, Any]) -> Optional[Any]:
+    def create_mempool_monitor(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
         """Create a chain-specific mempool monitor"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
@@ -136,8 +152,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -155,11 +172,8 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_flashloan_engine(cls, 
-                               chain_id: str, 
-                               engine: BaseEngine, 
-                               config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific flashloan engine"""
+    def create_flashloan_engine(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
+        """Create a chain-specific flash loan engine"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
                 logger.error(f"Unsupported chain: {chain_id}")
@@ -175,8 +189,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -194,10 +209,7 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_contract_executor(cls, 
-                                chain_id: str, 
-                                engine: BaseEngine, 
-                                config: Dict[str, Any]) -> Optional[Any]:
+    def create_contract_executor(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
         """Create a chain-specific contract executor"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
@@ -208,7 +220,7 @@ class ChainFactory:
             module_path = cls.SUPPORTED_CHAINS[chain_id]
             module = importlib.import_module(f"{module_path}.contract_executor")
             
-            # Get the contract executor class
+            # Get the executor class - use correct naming convention
             if chain_id == "ethereum":
                 executor_class_name = "ContractExecutor"
             elif chain_id == "bsc":
@@ -224,8 +236,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -243,10 +256,7 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_token_discovery(cls, 
-                              chain_id: str, 
-                              engine: BaseEngine, 
-                              config: Dict[str, Any]) -> Optional[Any]:
+    def create_token_discovery(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
         """Create a chain-specific token discovery service"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
@@ -263,8 +273,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -282,16 +293,7 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_arbitrage_pipeline(cls, 
-                                 chain_id: str, 
-                                 engine: BaseEngine,
-                                 cross_arbitrage: BaseArbitrageStrategy,
-                                 triangular_arbitrage: BaseArbitrageStrategy,
-                                 mempool_monitor: Any,
-                                 flashloan_engine: Any,
-                                 contract_executor: Any,
-                                 token_discovery: Any,
-                                 config: Dict[str, Any]) -> Optional[Any]:
+    def create_arbitrage_pipeline(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
         """Create a chain-specific arbitrage pipeline"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
@@ -308,8 +310,9 @@ class ChainFactory:
             
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = f"{chain_id.capitalize()}Config"
+            config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
+            
             # Check if config class needs instantiation or is static
             try:
                 # Try to instantiate with config parameters
@@ -319,16 +322,7 @@ class ChainFactory:
                 chain_config = config_class
             
             # Create and return pipeline instance
-            pipeline = pipeline_class(
-                config=chain_config,
-                engine=engine,
-                cross_arbitrage=cross_arbitrage,
-                triangular_arbitrage=triangular_arbitrage,
-                mempool_monitor=mempool_monitor,
-                flashloan_engine=flashloan_engine,
-                contract_executor=contract_executor,
-                token_discovery=token_discovery
-            )
+            pipeline = pipeline_class(chain_config, engine)
             return pipeline
             
         except Exception as e:

@@ -22,9 +22,8 @@ class ArbitrageManager:
         self.engines = {}
         self.cross_arbitrage_strategies = {}
         self.triangular_arbitrage_strategies = {}
-        self.mempool_monitors = {}
-        self.flashloan_engines = {}
-        self.contract_executors = {}
+        self.mempool_monitors = {}  
+        self.contract_executors = {} 
         self.token_discovery_services = {}
         self.arbitrage_pipelines = {}
         self.active_chains = set()
@@ -58,13 +57,13 @@ class ArbitrageManager:
                     logger.error(f"Failed to initialize token discovery for chain {chain_id}")
                     continue
                 
-                # Create and initialize flashloan engine
-                flashloan_engine = ChainFactory.create_flashloan_engine(chain_id, engine, chain_config)
-                if flashloan_engine and await flashloan_engine.initialize():
-                    self.flashloan_engines[chain_id] = flashloan_engine
+                # Create and initialize flashloan enhancer (not a strategy)
+                flashloan_enhancer = ChainFactory.create_flashloan_enhancer(chain_id, engine, chain_config)
+                if flashloan_enhancer and await flashloan_enhancer.initialize():
+                    self.flashloan_engines[chain_id] = flashloan_enhancer  # Keep same dict for compatibility
                 else:
-                    logger.error(f"Failed to initialize flashloan engine for chain {chain_id}")
-                    continue
+                    logger.warning(f"Flash loan enhancer not available for chain {chain_id} (optional)")
+                    # Continue without flash loan enhancement
                 
                 # Create and initialize contract executor
                 contract_executor = ChainFactory.create_contract_executor(chain_id, engine, chain_config)
@@ -94,6 +93,17 @@ class ArbitrageManager:
                     logger.error(f"Failed to initialize triangular arbitrage for chain {chain_id}")
                     continue
                 
+                # Create and initialize mempool backrun strategy (third mandatory strategy)
+                mempool_backrun = ChainFactory.create_arbitrage_strategy(
+                    chain_id, "mempool_backrun", engine, chain_config
+                )
+                if mempool_backrun and await mempool_backrun.initialize():
+                    if not hasattr(self, 'mempool_backrun_strategies'):
+                        self.mempool_backrun_strategies = {}
+                    self.mempool_backrun_strategies[chain_id] = mempool_backrun
+                else:
+                    logger.warning(f"Mempool backrun strategy not available for chain {chain_id} (optional for some chains)")
+                
                 # Create and initialize mempool monitor
                 mempool_monitor = ChainFactory.create_mempool_monitor(chain_id, engine, chain_config)
                 if mempool_monitor and await mempool_monitor.initialize():
@@ -102,18 +112,20 @@ class ArbitrageManager:
                     logger.error(f"Failed to initialize mempool monitor for chain {chain_id}")
                     # This is optional, so we can continue
                 
-                # Create and initialize arbitrage pipeline
+                # Create and initialize arbitrage pipeline (Simple Orchestrator uses arbitrage_pipeline.py)
                 arbitrage_pipeline = ChainFactory.create_arbitrage_pipeline(
                     chain_id,
                     engine,
                     cross_arbitrage,
                     triangular_arbitrage,
+                    mempool_backrun if hasattr(self, 'mempool_backrun_strategies') and chain_id in self.mempool_backrun_strategies else None,
                     mempool_monitor if chain_id in self.mempool_monitors else None,
-                    flashloan_engine,
+                    flashloan_enhancer,  # Now correctly named as enhancer
                     contract_executor,
                     token_discovery,
                     chain_config
                 )
+                # Note: This creates EthereumArbitragePipeline, BSCArbitragePipeline, etc.
                 if arbitrage_pipeline and await arbitrage_pipeline.initialize():
                     self.arbitrage_pipelines[chain_id] = arbitrage_pipeline
                 else:
@@ -142,9 +154,13 @@ class ArbitrageManager:
                 if chain_id in self.token_discovery_services:
                     await self.token_discovery_services[chain_id].start()
                 
-                # Start mempool monitor if available
+                # Start mempool monitor if available (MEV detection tool)
                 if chain_id in self.mempool_monitors:
                     await self.mempool_monitors[chain_id].start_monitoring()
+                
+                # Start mempool backrun strategy if available
+                if hasattr(self, 'mempool_backrun_strategies') and chain_id in self.mempool_backrun_strategies:
+                    await self.mempool_backrun_strategies[chain_id].start()
                 
                 # Start arbitrage pipeline
                 if chain_id in self.arbitrage_pipelines:

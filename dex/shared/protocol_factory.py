@@ -37,7 +37,7 @@ class NetworkAwareProtocolAdapter:
         fee_mapping = {
             'uniswap_v2': Decimal("0.003"),     # 0.3%
             'uniswap_v3': Decimal("0.0005"),    # 0.05% (variable)
-            'sushiswap': Decimal("0.003"),      # 0.3%
+            'sushiswap_v2': Decimal("0.003"),      # 0.3%
             'quickswap': Decimal("0.003"),      # 0.3%
             'pancakeswap_v2': Decimal("0.0025"), # 0.25%
             'pancakeswap_v3': Decimal("0.0005"), # 0.05% (variable)
@@ -192,8 +192,8 @@ class ProtocolFactory:
     def get_supported_protocols(chain: str) -> list:
         """Get list of supported protocols for a chain"""
         protocols = {
-            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap'],
+            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap_v2'],
             'bsc': ['pancakeswap_v2', 'pancakeswap_v3', 'biswap', 'apeswap'],
-            'polygon': ['quickswap', 'sushiswap', 'uniswap_v3', 'curve']
+            'polygon': ['quickswap', 'sushiswap_v2', 'uniswap_v3', 'curve']
         }
         return protocols.get(chain, [])

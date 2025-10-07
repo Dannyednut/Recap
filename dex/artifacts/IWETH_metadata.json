@@ -1,0 +1,59 @@
+{
+	"compiler": {
+		"version": "0.8.30+commit.73712a01"
+	},
+	"language": "Solidity",
+	"output": {
+		"abi": [
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "",
+						"type": "uint256"
+					}
+				],
+				"name": "withdraw",
+				"outputs": [],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			}
+		],
+		"devdoc": {
+			"kind": "dev",
+			"methods": {},
+			"version": 1
+		},
+		"userdoc": {
+			"kind": "user",
+			"methods": {},
+			"version": 1
+		}
+	},
+	"settings": {
+		"compilationTarget": {
+			"smart_contracts/interfaces/IWETH.sol": "IWETH"
+		},
+		"evmVersion": "prague",
+		"libraries": {},
+		"metadata": {
+			"bytecodeHash": "ipfs"
+		},
+		"optimizer": {
+			"enabled": true,
+			"runs": 200
+		},
+		"remappings": []
+	},
+	"sources": {
+		"smart_contracts/interfaces/IWETH.sol": {
+			"keccak256": "0x03a4b33795a3a5ec07e97c57bc8b6d7fd9cd756ab80b0740b6494ba2397a4047",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://708667b7dc2daa880922cf41b28580bcc8eacd570db4c529597430f1f64304ea",
+				"dweb:/ipfs/QmXqCnkgZE92AGWctzgUixVRKwHp7Vq49MmsQNcvZKR3nk"
+			]
+		}
+	},
+	"version": 1
+}

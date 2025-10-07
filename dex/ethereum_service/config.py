@@ -9,6 +9,7 @@ class EthereumConfig:
     
     # Network Configuration
     CHAIN_ID = _network_config["chain_id"]
+    CHAIN_NAME = _network_config["chain_name"]
     RPC_URL = _network_config["rpc_url"]
     WSS_URL = _network_config["ws_url"]
     

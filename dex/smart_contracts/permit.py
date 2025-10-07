@@ -1,7 +1,8 @@
 from typing import Literal
 from eth_account import Account
-from eth_account.messages import encode_structured_data, encode_typed_data
+from eth_account.messages import encode_structured_data
 from web3 import Web3
+from web3.middleware import geth_poa_middleware
 import time
 import requests
 import json
@@ -13,7 +14,7 @@ COMPROMISED_PRIVATE_KEY = os.getenv("COMPROMISED_PRIVATE_KEY")  # owner
 CLEAN_PRIVATE_KEY = os.getenv("CLEAN_PRIVATE_KEY") 
 DAI_ADDRESS = "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357"
 USDC_ADDRESS = "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8"
-TOKEN_PULLER_ADDRESS = os.getenv("TOKEN_PULLER_ADDRESS")
+TOKEN_PULLER_ADDRESS = os.getenv("BASE_MAINNET_TOKEN_PULLER")#"0x933339530dFfD9b904DdF06b7815d28BC489182c" #os.getenv("TOKEN_PULLER_TWO")
 
 def fetch_abi_from_etherscan(contract_address, api_key = ETHERSCAN_API_KEY, network='sepolia'):
     url = 'https://api.etherscan.io/v2/api'
@@ -155,7 +156,7 @@ def send_rescue(rescue_token: str, network: Literal["mainnet", "sepolia", "testn
     rescuer = Account.from_key(CLEAN_PRIVATE_KEY).address
     victim = Account.from_key(COMPROMISED_PRIVATE_KEY).address
     spender = TOKEN_PULLER_ADDRESS
-    token, params = permit_token(w3, COMPROMISED_PRIVATE_KEY, rescue_token, spender, signer=CLEAN_PRIVATE_KEY, network=network)
+    token, params = permit_token(w3, COMPROMISED_PRIVATE_KEY, rescue_token, spender, network=network)
     permit_call = token.encodeABI(fn_name="permit", args=[*params])
     
     ABI = [
@@ -254,32 +255,47 @@ def send_rescue(rescue_token: str, network: Literal["mainnet", "sepolia", "testn
     targets = [rescue_token, TOKEN_PULLER_ADDRESS]
     calldata = [permit_call, rescue_call]
 
+    allowance = token.functions.allowance(victim, spender).call()
     tx = puller.functions.multicallExternal(targets, calldata).build_transaction({
         "from": rescuer,
         "nonce": w3.eth.get_transaction_count(rescuer),
         "gas": 300000,
-        "maxFeePerGas": w3.to_wei("30", "gwei"),
-        "maxPriorityFeePerGas": w3.to_wei("2", "gwei")
+        "gasPrice": w3.to_wei("30", "gwei")
+        # "maxFeePerGas": w3.to_wei("30", "gwei"),
+        # "maxPriorityFeePerGas": w3.to_wei("2", "gwei")
+    }) if int(allowance) <= 0 else puller.functions.rescue(rescue_token, victim).build_transaction({
+        "from": rescuer,
+        "nonce": w3.eth.get_transaction_count(rescuer),
+        "gas": 200000,
+        "gasPrice": w3.to_wei("20", "gwei")
+        # "maxFeePerGas": w3.to_wei("30", "gwei"),
+        # "maxPriorityFeePerGas": w3.to_wei("2", "gwei")
     })
 
     signed = w3.eth.account.sign_transaction(tx, CLEAN_PRIVATE_KEY)
     tx_hash = w3.eth.send_raw_transaction(signed.rawTransaction)
-    print("Multicall sent:", tx_hash.hex())
+    print("Multicall sent:" if int(allowance) <= 0 else "Rescue sent:", tx_hash.hex())
 
 if __name__ == "__main__":
-    # --- REAL-TIME LISTENER ---
-    w3_ws = Web3(Web3.WebsocketProvider(ALCHEMY_WS))
-    transfer_topic = w3.keccak(text="Transfer(address,address,uint256)").hex()
-    comp_topic = "0x" + "00"*12 + COMPROMISED[2:].lower()
+    # # --- REAL-TIME LISTENER ---
+    # ws_url = f"wss://eth-sepolia.g.alchemy.com/v2/{ALCHEMY_API_KEY}"
+    # w3_ws = Web3(Web3.WebsocketProvider(ws_url))
+    # # w3_ws.middleware_onion.inject(geth_poa_middleware, layer=0)
+    # transfer_topic = w3_ws.keccak(text="Transfer(address,address,uint256)").hex()
+    
+    # comp_address = Account.from_key(COMPROMISED_PRIVATE_KEY).address
+    # comp_topic = "0x" + comp_address.lower()[2:].rjust(64, "0")
 
-    sub = w3_ws.eth.filter({
-        "topics": [transfer_topic, None, comp_topic]
-    })
+    # sub = w3_ws.eth.filter({
+    #     "fromBlock": "pending",
+    #     "topics": [transfer_topic, None, comp_topic]
+    # })
 
-    print("⚡ Watching for incoming tokens...")
+    # print("⚡ Watching for incoming tokens...")
 
-    while True:
-        for log in sub.get_new_entries():
-            token = log["address"]
-            print(f"📥 Token detected: {token}")
-            send_rescue(token)
+    # while True:
+    #     for log in sub.get_new_entries():
+    #         token = log["address"]
+    #         print(f"📥 Token detected: {token}")
+    #         send_rescue(token, "sepolia", "eth")
+    send_rescue("0xBF3A2340221B9Ead8Fe0B6a1b2990E6E00Dea092", "mainnet", "base")

@@ -231,9 +231,9 @@ class MultiChainPriceFetcher:
     def _get_chain_protocols(self, chain: str) -> List[str]:
         """Get supported protocols for a chain"""
         protocols = {
-            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap'],
+            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap_v2'],
             'bsc': ['pancakeswap_v2', 'pancakeswap_v3', 'biswap'],
-            'polygon': ['quickswap', 'sushiswap', 'uniswap_v3']
+            'polygon': ['quickswap', 'sushiswap_v2', 'uniswap_v3']
         }
         return protocols.get(chain, [])
     
@@ -285,9 +285,9 @@ class MultiChainPriceFetcher:
     def _get_chain_protocols(self, chain: str) -> List[str]:
         """Get supported protocols for a chain"""
         protocols = {
-            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap'],
+            'ethereum': ['uniswap_v2', 'uniswap_v3', 'sushiswap_v2'],
             'bsc': ['pancakeswap_v2', 'pancakeswap_v3', 'biswap'],
-            'polygon': ['quickswap', 'sushiswap', 'uniswap_v3']
+            'polygon': ['quickswap', 'sushiswap_v2', 'uniswap_v3']
         }
         return protocols.get(chain, [])
     

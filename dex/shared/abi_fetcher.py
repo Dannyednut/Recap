@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List 
 import aiohttp
 from decimal import Decimal
 
@@ -17,27 +17,25 @@ class ABIFetcher:
     """Fetch contract ABIs from blockchain explorers"""
     
     # Explorer API endpoints
-    EXPLORERS = {
+    CHAINS = {
         'ethereum': {
-            'mainnet': 'https://api.etherscan.io/api',
-            'sepolia': 'https://api-sepolia.etherscan.io/api'
+            'mainnet': 1,
+            'sepolia': 11155111
         },
         'bsc': {
-            'mainnet': 'https://api.bscscan.com/api',
-            'testnet': 'https://api-testnet.bscscan.com/api'
+            'mainnet': 56,
+            'testnet': 97
         },
         'polygon': {
-            'mainnet': 'https://api.polygonscan.com/api',
-            'mumbai': 'https://api-testnet.polygonscan.com/api'
+            'mainnet': 137,
+            'mumbai': 80001
         }
     }
     
+    EXPLORER = 'https://api.etherscan.io/v2/api'
+
     # API Keys (should be set via environment variables)
-    API_KEYS = {
-        'ethereum': os.getenv('ETHERSCAN_API_KEY', 'YourApiKeyToken'),
-        'bsc': os.getenv('BSCSCAN_API_KEY', 'YourApiKeyToken'),
-        'polygon': os.getenv('POLYGONSCAN_API_KEY', 'YourApiKeyToken')
-    }
+    API_KEY = os.getenv('EXPLORER_API_KEY', 'YourApiKeyToken')
     
     def __init__(self):
         self.cache_dir = os.path.join(os.path.dirname(__file__), 'abi_cache')
@@ -123,18 +121,19 @@ class ABIFetcher:
     async def _fetch_from_explorer(self, chain: str, network: str, address: str) -> Optional[Dict[str, Any]]:
         """Fetch ABI from blockchain explorer API"""
         try:
-            if chain not in self.EXPLORERS:
-                logger.error(f"Unsupported chain: {chain}")
-                return None
+            # if chain not in self.EXPLORERS:
+            #     logger.error(f"Unsupported chain: {chain}")
+            #     return None
             
-            if network not in self.EXPLORERS[chain]:
-                logger.error(f"Unsupported network {network} for chain {chain}")
-                return None
+            # if network not in self.EXPLORERS[chain]:
+            #     logger.error(f"Unsupported network {network} for chain {chain}")
+            #     return None
             
-            base_url = self.EXPLORERS[chain][network]
-            api_key = self.API_KEYS[chain]
-            
+            base_url = self.EXPLORER
+            api_key = self.API_KEY
+            chain_id = self.CHAINS[chain][network]
             params = {
+                'chainid': chain_id,
                 'module': 'contract',
                 'action': 'getabi',
                 'address': address,
@@ -179,17 +178,19 @@ class ABIFetcher:
                                  address: str) -> Optional[Dict[str, Any]]:
         """Fetch complete contract information including ABI, name, etc."""
         try:
-            if chain not in self.EXPLORERS:
-                return None
+            # if chain not in self.EXPLORERS:
+            #     return None
             
-            if network not in self.EXPLORERS[chain]:
-                return None
+            # if network not in self.EXPLORERS[chain]:
+            #     return None
             
-            base_url = self.EXPLORERS[chain][network]
-            api_key = self.API_KEYS[chain]
+            base_url = self.EXPLORER
+            api_key = self.API_KEY
+            chain_id = self.CHAINS[chain][network]
             
             # Fetch contract source code (includes ABI, name, etc.)
             params = {
+                'chainid': chain_id,
                 'module': 'contract',
                 'action': 'getsourcecode',
                 'address': address,
@@ -279,6 +280,52 @@ async def fetch_contract_abi(chain: str, network: str, address: str) -> Optional
     async with ABIFetcher() as fetcher:
         return await fetcher.fetch_abi(chain, network, address)
 
+def get_contract_abi(contract_type: str) -> Optional[List[Dict[str, Any]]]:
+    """Get ABI for a specific contract type from fallbacks"""
+    return FALLBACK_ABIS.get(contract_type)
+
+async def get_contract_abi_with_fallback(chain: str, network: str, address: str, contract_type: str) -> Optional[List[Dict[str, Any]]]:
+    """
+    Get contract ABI by first trying to fetch from API, then falling back to hardcoded ABIs
+    
+    Args:
+        chain: blockchain name (ethereum, bsc, polygon)
+        network: network name (mainnet, testnet)
+        address: contract address
+        contract_type: type of contract for fallback (uniswap_v2_factory, uniswap_v2_router, etc.)
+    
+    Returns:
+        Contract ABI or None if not found
+    """
+    try:
+        # First try to fetch from API
+        logger.info(f"Attempting to fetch ABI for {chain}:{network}:{address}")
+        abi = await fetch_contract_abi(chain, network, address)
+        
+        if abi:
+            logger.info(f"Successfully fetched ABI from API for {address}")
+            return abi
+        
+        # If API fetch fails, use fallback
+        logger.warning(f"API fetch failed for {address}, using fallback ABI for {contract_type}")
+        fallback_abi = get_contract_abi(contract_type)
+        
+        if fallback_abi:
+            logger.info(f"Using fallback ABI for {contract_type}")
+            return fallback_abi
+        
+        logger.error(f"No fallback ABI available for contract type: {contract_type}")
+        return None
+        
+    except Exception as e:
+        logger.error(f"Error getting ABI for {address}: {e}")
+        # Try fallback on any error
+        fallback_abi = get_contract_abi(contract_type)
+        if fallback_abi:
+            logger.info(f"Using fallback ABI due to error for {contract_type}")
+            return fallback_abi
+        return None
+
 # Common contract ABIs that can be used as fallbacks
 FALLBACK_ABIS = {
     'erc20': [
@@ -289,12 +336,370 @@ FALLBACK_ABIS = {
         {"constant": True, "inputs": [{"name": "_owner", "type": "address"}], "name": "balanceOf", "outputs": [{"name": "balance", "type": "uint256"}], "type": "function"},
         {"constant": False, "inputs": [{"name": "_to", "type": "address"}, {"name": "_value", "type": "uint256"}], "name": "transfer", "outputs": [{"name": "", "type": "bool"}], "type": "function"}
     ],
-    'uniswap_v2_pair': [
-        {"constant": True, "inputs": [], "name": "getReserves", "outputs": [{"name": "reserve0", "type": "uint112"}, {"name": "reserve1", "type": "uint112"}, {"name": "blockTimestampLast", "type": "uint32"}], "type": "function"},
-        {"constant": True, "inputs": [], "name": "token0", "outputs": [{"name": "", "type": "address"}], "type": "function"},
-        {"constant": True, "inputs": [], "name": "token1", "outputs": [{"name": "", "type": "address"}], "type": "function"}
-    ],
     'uniswap_v2_factory': [
-        {"constant": True, "inputs": [{"name": "", "type": "address"}, {"name": "", "type": "address"}], "name": "getPair", "outputs": [{"name": "", "type": "address"}], "type": "function"}
+        {
+            "constant": True,
+            "inputs": [
+                {"internalType": "address", "name": "tokenA", "type": "address"},
+                {"internalType": "address", "name": "tokenB", "type": "address"}
+            ],
+            "name": "getPair",
+            "outputs": [{"internalType": "address", "name": "pair", "type": "address"}],
+            "payable": False,
+            "stateMutability": "view",
+            "type": "function"
+        }
+    ],
+    'uniswap_v2_pair': [
+        {
+            "constant": True,
+            "inputs": [],
+            "name": "getReserves",
+            "outputs": [
+                {"internalType": "uint112", "name": "_reserve0", "type": "uint112"},
+                {"internalType": "uint112", "name": "_reserve1", "type": "uint112"},
+                {"internalType": "uint32", "name": "_blockTimestampLast", "type": "uint32"}
+            ],
+            "payable": False,
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "constant": True,
+            "inputs": [],
+            "name": "token0",
+            "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+            "payable": False,
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "constant": True,
+            "inputs": [],
+            "name": "token1",
+            "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+            "payable": False,
+            "stateMutability": "view",
+            "type": "function"
+        }
+    ],
+    'uniswap_v2_router': [
+        {"inputs": [{"name": "amountIn", "type": "uint256"}, {"name": "path", "type": "address[]"}], "name": "getAmountsOut", "outputs": [{"name": "amounts", "type": "uint256[]"}], "type": "function"},
+        {"inputs": [{"name": "amountOut", "type": "uint256"}, {"name": "path", "type": "address[]"}], "name": "getAmountsIn", "outputs": [{"name": "amounts", "type": "uint256[]"}], "type": "function"},
+        {"inputs": [{"name": "amountIn", "type": "uint256"}, {"name": "amountOutMin", "type": "uint256"}, {"name": "path", "type": "address[]"}, {"name": "to", "type": "address"}, {"name": "deadline", "type": "uint256"}], "name": "swapExactTokensForTokens", "outputs": [{"name": "amounts", "type": "uint256[]"}], "type": "function"}
+    ],
+    'uniswap_v3_factory': [
+        {
+            "inputs": [
+                {"internalType": "address", "name": "tokenA", "type": "address"},
+                {"internalType": "address", "name": "tokenB", "type": "address"},
+                {"internalType": "uint24", "name": "fee", "type": "uint24"}
+            ],
+            "name": "getPool",
+            "outputs": [{"internalType": "address", "name": "pool", "type": "address"}],
+            "stateMutability": "view",
+            "type": "function"
+        }
+    ],
+    'uniswap_v3_quoter': [
+        {
+            "inputs": [
+                {"internalType": "address", "name": "tokenIn", "type": "address"},
+                {"internalType": "address", "name": "tokenOut", "type": "address"},
+                {"internalType": "uint24", "name": "fee", "type": "uint24"},
+                {"internalType": "uint256", "name": "amountIn", "type": "uint256"},
+                {"internalType": "uint160", "name": "sqrtPriceLimitX96", "type": "uint160"}
+            ],
+            "name": "quoteExactInputSingle",
+            "outputs": [{"internalType": "uint256", "name": "amountOut", "type": "uint256"}],
+            "stateMutability": "nonpayable",
+            "type": "function"
+        }
+    ],
+    'uniswap_v3_pool': [
+        {
+            "inputs": [],
+            "name": "slot0",
+            "outputs": [
+                {"internalType": "uint160", "name": "sqrtPriceX96", "type": "uint160"},
+                {"internalType": "int24", "name": "tick", "type": "int24"},
+                {"internalType": "uint16", "name": "observationIndex", "type": "uint16"},
+                {"internalType": "uint16", "name": "observationCardinality", "type": "uint16"},
+                {"internalType": "uint16", "name": "observationCardinalityNext", "type": "uint16"},
+                {"internalType": "uint8", "name": "feeProtocol", "type": "uint8"},
+                {"internalType": "bool", "name": "unlocked", "type": "bool"}
+            ],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "liquidity",
+            "outputs": [{"internalType": "uint128", "name": "", "type": "uint128"}],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "token0",
+            "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "token1",
+            "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+            "stateMutability": "view",
+            "type": "function"
+        }
+    ],
+    'uniswap_v3_router': [
+        {
+            "inputs": [
+            {
+                "components": [
+                { "internalType": "address", "name": "tokenIn", "type": "address" },
+                { "internalType": "address", "name": "tokenOut", "type": "address" },
+                { "internalType": "uint24", "name": "fee", "type": "uint24" },
+                { "internalType": "address", "name": "recipient", "type": "address" },
+                { "internalType": "uint256", "name": "amountIn", "type": "uint256" },
+                { "internalType": "uint256", "name": "amountOutMinimum", "type": "uint256" },
+                { "internalType": "uint160", "name": "sqrtPriceLimitX96", "type": "uint160" }
+                ],
+                "internalType": "struct ISwapRouter.ExactInputSingleParams",
+                "name": "params",
+                "type": "tuple"
+            }
+            ],
+            "name": "exactInputSingle",
+            "outputs": [
+            { "internalType": "uint256", "name": "amountOut", "type": "uint256" }
+            ],
+            "stateMutability": "payable",
+            "type": "function"
+        },
+        {
+            "inputs": [
+            {
+                "components": [
+                { "internalType": "bytes", "name": "path", "type": "bytes" },
+                { "internalType": "address", "name": "recipient", "type": "address" },
+                { "internalType": "uint256", "name": "amountIn", "type": "uint256" },
+                { "internalType": "uint256", "name": "amountOutMinimum", "type": "uint256" }
+                ],
+                "internalType": "struct ISwapRouter.ExactInputParams",
+                "name": "params",
+                "type": "tuple"
+            }
+            ],
+            "name": "exactInput",
+            "outputs": [
+            { "internalType": "uint256", "name": "amountOut", "type": "uint256" }
+            ],
+            "stateMutability": "payable",
+            "type": "function"
+        },
+        {
+            "inputs": [
+            {
+                "components": [
+                { "internalType": "address", "name": "tokenIn", "type": "address" },
+                { "internalType": "address", "name": "tokenOut", "type": "address" },
+                { "internalType": "uint24", "name": "fee", "type": "uint24" },
+                { "internalType": "address", "name": "recipient", "type": "address" },
+                { "internalType": "uint256", "name": "amountOut", "type": "uint256" },
+                { "internalType": "uint256", "name": "amountInMaximum", "type": "uint256" },
+                { "internalType": "uint160", "name": "sqrtPriceLimitX96", "type": "uint160" }
+                ],
+                "internalType": "struct ISwapRouter.ExactOutputSingleParams",
+                "name": "params",
+                "type": "tuple"
+            }
+            ],
+            "name": "exactOutputSingle",
+            "outputs": [
+            { "internalType": "uint256", "name": "amountIn", "type": "uint256" }
+            ],
+            "stateMutability": "payable",
+            "type": "function"
+        },
+        {
+            "inputs": [
+            {
+                "components": [
+                { "internalType": "bytes", "name": "path", "type": "bytes" },
+                { "internalType": "address", "name": "recipient", "type": "address" },
+                { "internalType": "uint256", "name": "amountOut", "type": "uint256" },
+                { "internalType": "uint256", "name": "amountInMaximum", "type": "uint256" }
+                ],
+                "internalType": "struct ISwapRouter.ExactOutputParams",
+                "name": "params",
+                "type": "tuple"
+            }
+            ],
+            "name": "exactOutput",
+            "outputs": [
+            { "internalType": "uint256", "name": "amountIn", "type": "uint256" }
+            ],
+            "stateMutability": "payable",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "factory",
+            "outputs": [
+            { "internalType": "address", "name": "", "type": "address" }
+            ],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "WETH9",
+            "outputs": [
+            { "internalType": "address", "name": "", "type": "address" }
+            ],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [
+            { "internalType": "int256", "name": "amount0Delta", "type": "int256" },
+            { "internalType": "int256", "name": "amount1Delta", "type": "int256" },
+            { "internalType": "bytes", "name": "data", "type": "bytes" }
+            ],
+            "name": "uniswapV3SwapCallback",
+            "outputs": [],
+            "stateMutability": "nonpayable",
+            "type": "function"
+        }
+    ],
+    'curve_registry': [
+            {
+                "name": "pool_count",
+                "outputs": [{"type": "uint256", "name": ""}],
+                "inputs": [],
+                "stateMutability": "view",
+                "type": "function",
+            },
+            {
+                "name": "pool_list",
+                "outputs": [{"type": "address", "name": ""}],
+                "inputs": [{"type": "uint256", "name": "i"}],
+                "stateMutability": "view",
+                "type": "function",
+            },
+            {
+                "name": "get_coins",
+                "outputs": [{"type": "address[8]", "name": ""}],
+                "inputs": [{"type": "address", "name": "pool"}],
+                "stateMutability": "view",
+                "type": "function",
+            },
+            {
+                "name": "get_decimals",
+                "outputs": [{"type": "uint256[8]", "name": ""}],
+                "inputs": [{"type": "address", "name": "pool"}],
+                "stateMutability": "view",
+                "type": "function",
+            },
+        ],
+    'curve_pool': [
+        {
+            "name": "get_dy",
+            "outputs": [{"type": "uint256"}],
+            "inputs": [
+                {"type": "int128", "name": "i"},
+                {"type": "int128", "name": "j"},
+                {"type": "uint256", "name": "dx"},
+            ],
+            "stateMutability": "view",
+            "type": "function",
+        },
+        {
+            "name": "exchange",
+            "outputs": [],
+            "inputs": [
+                {"type": "int128", "name": "i"},
+                {"type": "int128", "name": "j"},
+                {"type": "uint256", "name": "dx"},
+                {"type": "uint256", "name": "min_dy"},
+            ],
+            "stateMutability": "nonpayable",
+            "type": "function",
+        },
+        {
+            "name": "balances",
+            "outputs": [{"type": "uint256"}],
+            "inputs": [{"type": "uint256"}],
+            "stateMutability": "view",
+            "type": "function",
+        },
+    ],
+    'curve_address_provider': [
+        {
+            "name": "get_registry",
+            "outputs": [
+            {
+                "type": "address",
+                "name": ""
+            }
+            ],
+            "inputs": [],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "name": "get_address",
+            "outputs": [
+            {
+                "type": "address",
+                "name": ""
+            }
+            ],
+            "inputs": [
+            {
+                "type": "uint256",
+                "name": "_id"
+            }
+            ],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "name": "admin",
+            "outputs": [
+            {
+                "type": "address",
+                "name": ""
+            }
+            ],
+            "inputs": [],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "name": "get_id_info",
+            "outputs": [
+            {
+                "type": "string",
+                "name": "name"
+            },
+            {
+                "type": "address",
+                "name": "addr"
+            }
+            ],
+            "inputs": [
+            {
+                "type": "uint256",
+                "name": "_id"
+            }
+            ],
+            "stateMutability": "view",
+            "type": "function"
+        }
     ]
+
 }

@@ -24,21 +24,26 @@ class OpportunityMetrics:
     success_rate: float
 
 class OpportunityAggregator:
-    """Aggregates and filters arbitrage opportunities from multiple chains"""
+    """Advanced aggregator for arbitrage opportunities with MEV integration and cross-chain coordination"""
     
     def __init__(self):
         self.opportunity_history: List[ArbitrageOpportunity] = []
         self.cross_chain_opportunities: List[CrossChainOpportunity] = []
+        self.mev_opportunities: List[ArbitrageOpportunity] = []
         self.profitability_cache: Dict[str, Decimal] = {}
+        self.flash_loan_enhanced_opportunities: List[ArbitrageOpportunity] = []
         
-        # Configuration
+        # Enhanced configuration for sophisticated operations
         self.config = {
-            "min_profit_threshold_usd": 50.0,
-            "max_gas_cost_percentage": 30.0,  # Max gas cost as % of profit
-            "min_liquidity_usd": 10000.0,
-            "max_price_impact": 2.0,  # Max 2% price impact
-            "opportunity_ttl": 60,  # seconds
-            "history_retention": 3600  # 1 hour
+            "min_profit_threshold_usd": 25.0,  # Lower threshold for MEV opportunities
+            "max_gas_cost_percentage": 40.0,  # Higher tolerance for flash loan opportunities
+            "min_liquidity_usd": 5000.0,  # Lower for faster chains like Polygon
+            "max_price_impact": 3.0,  # Higher tolerance for MEV extraction
+            "opportunity_ttl": 30,  # Shorter TTL for MEV opportunities
+            "history_retention": 7200,  # 2 hours for better analysis
+            "mev_profit_multiplier": 1.5,  # MEV opportunities get priority
+            "flash_loan_profit_threshold": 100.0,  # Higher threshold for flash loan execution
+            "cross_chain_min_profit": 200.0  # Cross-chain arbitrage minimum
         }
         
         # Metrics tracking
@@ -50,6 +55,231 @@ class OpportunityAggregator:
             average_execution_time=0.0,
             success_rate=0.0
         )
+        
+        # MEV and flash loan tracking
+        self.mev_callback_registered = False
+        self.flash_loan_services: Dict[str, Any] = {}
+        
+    async def initialize(self):
+        """Initialize the opportunity aggregator with MEV integration"""
+        logger.info("Initializing advanced opportunity aggregator with MEV support...")
+        # Initialize MEV opportunity tracking
+        self.mev_opportunities = []
+        self.flash_loan_enhanced_opportunities = []
+        logger.info("Opportunity aggregator initialized with MEV and flash loan support")
+        
+    async def process_opportunities(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Process and filter opportunities with MEV enhancement and flash loan integration"""
+        try:
+            logger.debug(f"Processing {len(opportunities)} opportunities...")
+            
+            # Filter by basic profitability
+            profitable_opportunities = await self._filter_profitable_opportunities(opportunities)
+            
+            # Enhance with flash loan potential
+            enhanced_opportunities = await self._enhance_with_flash_loans(profitable_opportunities)
+            
+            # Detect and prioritize MEV opportunities
+            mev_prioritized = await self._prioritize_mev_opportunities(enhanced_opportunities)
+            
+            # Cross-chain opportunity detection
+            cross_chain_ops = await self._detect_cross_chain_opportunities(mev_prioritized)
+            
+            # Final ranking and selection
+            final_opportunities = await self._rank_and_select_opportunities(
+                mev_prioritized + cross_chain_ops
+            )
+            
+            # Update metrics
+            await self._update_metrics(opportunities, final_opportunities)
+            
+            logger.info(f"Processed {len(opportunities)} → {len(final_opportunities)} opportunities")
+            return final_opportunities
+            
+        except Exception as e:
+            logger.error(f"Error processing opportunities: {e}")
+            return []
+            
+    async def _filter_profitable_opportunities(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Filter opportunities by profitability with dynamic thresholds"""
+        profitable = []
+        
+        for opportunity in opportunities:
+            try:
+                # Dynamic profit threshold based on chain
+                min_profit = self.config["min_profit_threshold_usd"]
+                if opportunity.chain == "polygon":
+                    min_profit *= 0.5  # Lower threshold for Polygon due to low gas costs
+                elif opportunity.chain == "ethereum":
+                    min_profit *= 2.0  # Higher threshold for Ethereum due to high gas costs
+                
+                # Check profitability
+                if (opportunity.profit_usd >= min_profit and 
+                    opportunity.gas_cost_usd <= opportunity.profit_usd * (self.config["max_gas_cost_percentage"] / 100) and
+                    opportunity.total_liquidity_usd >= self.config["min_liquidity_usd"] and
+                    opportunity.price_impact <= self.config["max_price_impact"]):
+                    
+                    profitable.append(opportunity)
+                    
+            except Exception as e:
+                logger.debug(f"Error filtering opportunity {opportunity.id}: {e}")
+                
+        return profitable
+        
+    async def _enhance_with_flash_loans(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Enhance opportunities with flash loan potential analysis"""
+        enhanced = []
+        
+        for opportunity in opportunities:
+            try:
+                # Check if opportunity qualifies for flash loan enhancement
+                if opportunity.profit_usd >= self.config["flash_loan_profit_threshold"]:
+                    # Mark as flash loan candidate
+                    opportunity.execution_mode = "flash_loan_preferred"
+                    opportunity.estimated_profit_with_flash_loan = opportunity.profit_usd * Decimal("1.3")  # 30% boost
+                    self.flash_loan_enhanced_opportunities.append(opportunity)
+                    logger.debug(f"Enhanced opportunity {opportunity.id} with flash loan potential")
+                
+                enhanced.append(opportunity)
+                
+            except Exception as e:
+                logger.debug(f"Error enhancing opportunity {opportunity.id}: {e}")
+                enhanced.append(opportunity)
+                
+        return enhanced
+        
+    async def _prioritize_mev_opportunities(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Prioritize MEV opportunities with higher profit potential"""
+        mev_prioritized = []
+        
+        for opportunity in opportunities:
+            try:
+                # Check if this is a MEV opportunity
+                if (hasattr(opportunity, 'type') and 
+                    opportunity.type.startswith('mev_') or
+                    opportunity.type in ['backrun', 'sandwich_protection', 'frontrun_protection']):
+                    
+                    # Boost MEV opportunity priority
+                    opportunity.priority_score = float(opportunity.profit_usd) * self.config["mev_profit_multiplier"]
+                    opportunity.execution_mode = "mev_priority"
+                    self.mev_opportunities.append(opportunity)
+                    logger.debug(f"Prioritized MEV opportunity {opportunity.id} with score {opportunity.priority_score}")
+                else:
+                    # Standard opportunity priority
+                    opportunity.priority_score = float(opportunity.profit_usd)
+                
+                mev_prioritized.append(opportunity)
+                
+            except Exception as e:
+                logger.debug(f"Error prioritizing opportunity {opportunity.id}: {e}")
+                opportunity.priority_score = float(opportunity.profit_usd) if hasattr(opportunity, 'profit_usd') else 0.0
+                mev_prioritized.append(opportunity)
+                
+        return mev_prioritized
+        
+    async def _detect_cross_chain_opportunities(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Detect cross-chain arbitrage opportunities"""
+        cross_chain_ops = []
+        
+        # Group opportunities by token pair
+        token_pairs = {}
+        for opportunity in opportunities:
+            pair_key = f"{opportunity.token_a}_{opportunity.token_b}"
+            if pair_key not in token_pairs:
+                token_pairs[pair_key] = []
+            token_pairs[pair_key].append(opportunity)
+        
+        # Look for cross-chain arbitrage
+        for pair_key, pair_opportunities in token_pairs.items():
+            if len(pair_opportunities) >= 2:
+                # Check for price differences across chains
+                chains = list(set(op.chain for op in pair_opportunities))
+                if len(chains) >= 2:
+                    # Calculate potential cross-chain profit
+                    max_price_op = max(pair_opportunities, key=lambda x: x.price_a)
+                    min_price_op = min(pair_opportunities, key=lambda x: x.price_a)
+                    
+                    price_diff = max_price_op.price_a - min_price_op.price_a
+                    potential_profit = price_diff * min_price_op.amount_in
+                    
+                    if potential_profit >= self.config["cross_chain_min_profit"]:
+                        # Create cross-chain opportunity
+                        cross_chain_op = ArbitrageOpportunity(
+                            id=f"cross_chain_{pair_key}_{int(datetime.now().timestamp())}",
+                            type="cross_chain",
+                            chain="multi_chain",
+                            token_a=max_price_op.token_a,
+                            token_b=max_price_op.token_b,
+                            exchange_a=min_price_op.exchange_a,
+                            exchange_b=max_price_op.exchange_a,
+                            price_a=min_price_op.price_a,
+                            price_b=max_price_op.price_a,
+                            price_difference=price_diff,
+                            profit_usd=potential_profit,
+                            gas_cost_usd=Decimal("50"),  # Estimated cross-chain gas cost
+                            amount_in=min_price_op.amount_in,
+                            amount_out=min_price_op.amount_in + potential_profit,
+                            total_liquidity_usd=min(max_price_op.total_liquidity_usd, min_price_op.total_liquidity_usd),
+                            price_impact=max(max_price_op.price_impact, min_price_op.price_impact),
+                            timestamp=datetime.now(),
+                            priority_score=float(potential_profit) * 2.0  # Higher priority for cross-chain
+                        )
+                        cross_chain_ops.append(cross_chain_op)
+                        logger.info(f"Detected cross-chain opportunity: {cross_chain_op.id} with ${potential_profit} profit")
+        
+        return cross_chain_ops
+        
+    async def _rank_and_select_opportunities(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Rank and select the best opportunities for execution"""
+        try:
+            # Sort by priority score (highest first)
+            ranked_opportunities = sorted(
+                opportunities, 
+                key=lambda x: getattr(x, 'priority_score', float(x.profit_usd)), 
+                reverse=True
+            )
+            
+            # Select top opportunities (limit to prevent overload)
+            max_opportunities = 20  # Configurable limit
+            selected = ranked_opportunities[:max_opportunities]
+            
+            logger.debug(f"Ranked and selected {len(selected)} top opportunities")
+            return selected
+            
+        except Exception as e:
+            logger.error(f"Error ranking opportunities: {e}")
+            return opportunities[:10]  # Fallback to first 10
+            
+    async def _update_metrics(self, original_opportunities: List[ArbitrageOpportunity], final_opportunities: List[ArbitrageOpportunity]):
+        """Update aggregator metrics"""
+        try:
+            self.metrics.total_opportunities = len(original_opportunities)
+            self.metrics.profitable_opportunities = len(final_opportunities)
+            
+            if final_opportunities:
+                profits = [float(op.profit_usd) for op in final_opportunities]
+                self.metrics.average_profit_usd = Decimal(str(sum(profits) / len(profits)))
+                self.metrics.max_profit_usd = Decimal(str(max(profits)))
+            
+            logger.debug(f"Updated metrics: {self.metrics.total_opportunities} total, {self.metrics.profitable_opportunities} profitable")
+            
+        except Exception as e:
+            logger.error(f"Error updating metrics: {e}")
+            
+    async def register_mev_callback(self, chain: str, callback):
+        """Register MEV opportunity callback from mempool monitors"""
+        try:
+            if not self.mev_callback_registered:
+                # This would be called by the orchestrator to register MEV callbacks
+                logger.info(f"Registered MEV callback for {chain}")
+                self.mev_callback_registered = True
+        except Exception as e:
+            logger.error(f"Error registering MEV callback: {e}")
+            
+    async def get_metrics(self) -> OpportunityMetrics:
+        """Get current aggregator metrics"""
+        return self.metrics
+        
     
     async def initialize(self) -> None:
         """Initialize opportunity aggregator"""

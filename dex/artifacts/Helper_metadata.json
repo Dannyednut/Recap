@@ -1,0 +1,136 @@
+{
+	"compiler": {
+		"version": "0.8.30+commit.73712a01"
+	},
+	"language": "Solidity",
+	"output": {
+		"abi": [
+			{
+				"inputs": [
+					{
+						"internalType": "address",
+						"name": "pool",
+						"type": "address"
+					}
+				],
+				"name": "getPriceV3",
+				"outputs": [
+					{
+						"internalType": "uint160",
+						"name": "sqrtPriceX96",
+						"type": "uint160"
+					},
+					{
+						"internalType": "uint256",
+						"name": "price1Per0Q96",
+						"type": "uint256"
+					},
+					{
+						"internalType": "uint256",
+						"name": "price0Per1Q96",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			}
+		],
+		"devdoc": {
+			"kind": "dev",
+			"methods": {},
+			"version": 1
+		},
+		"userdoc": {
+			"kind": "user",
+			"methods": {
+				"getPriceV3(address)": {
+					"notice": "Get V3 pool price two ways: returns sqrtPriceX96 and price token1/token0 in Q96"
+				}
+			},
+			"version": 1
+		}
+	},
+	"settings": {
+		"compilationTarget": {
+			"smart_contracts/UniswapV3Helper.sol": "Helper"
+		},
+		"evmVersion": "prague",
+		"libraries": {},
+		"metadata": {
+			"bytecodeHash": "ipfs"
+		},
+		"optimizer": {
+			"enabled": true,
+			"runs": 200
+		},
+		"remappings": [],
+		"viaIR": true
+	},
+	"sources": {
+		"@openzeppelin/contracts/token/ERC20/IERC20.sol": {
+			"keccak256": "0x74ed01eb66b923d0d0cfe3be84604ac04b76482a55f9dd655e1ef4d367f95bc2",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://5282825a626cfe924e504274b864a652b0023591fa66f06a067b25b51ba9b303",
+				"dweb:/ipfs/QmeCfPykghhMc81VJTrHTC7sF6CRvaA1FXVq2pJhwYp1dV"
+			]
+		},
+		"@uniswap/v3-core/contracts/libraries/FixedPoint96.sol": {
+			"keccak256": "0x0ba8a9b95a956a4050749c0158e928398c447c91469682ca8a7cc7e77a7fe032",
+			"license": "GPL-2.0-or-later",
+			"urls": [
+				"bzz-raw://186d3b528866065a5856f96d2aeec698efa99f8da913e9adf34f8cc296cc993d",
+				"dweb:/ipfs/QmUAiMvtAQp8c9dy57bqJYzG7hkb1uChiPaQmt264skoqP"
+			]
+		},
+		"smart_contracts/Decimal.sol": {
+			"keccak256": "0x3214ec23db268262846f8fe35d44f88a7c772f4e13ca6ea94b23c8114f9bda97",
+			"license": "UNLICENSED",
+			"urls": [
+				"bzz-raw://19ce3cca2df0da4ca43a3169b41f23a11ead5a910c900bbba7d7eaed4c50cada",
+				"dweb:/ipfs/QmbAHZySkkpr3FvEBYSyXb77SyBjZxorgcfXq5uynw9q6C"
+			]
+		},
+		"smart_contracts/SafeMathCopy.sol": {
+			"keccak256": "0x3bf96f65037e8d46631354034f41317b8d1fda916b9c6ca3f4960328d836e298",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://e56b1f31863ef8196397511b358d219343433fa3fdf480fa2993f6621e29a28e",
+				"dweb:/ipfs/Qmb6Z7apFEx8aEm8474xiDgD1vhk5CJW5EvD3Qzdyf6njw"
+			]
+		},
+		"smart_contracts/UniswapV3Helper.sol": {
+			"keccak256": "0x8a812f8cae447132918fd31a7176ab55370b4e71e699037a68dfa8c55e78a953",
+			"license": "GPL-2.0-or-later",
+			"urls": [
+				"bzz-raw://1656d73582f636fa8b4c27d0c28fbc9b8c5caa06ee1c54de5fffffc00b4ff86d",
+				"dweb:/ipfs/QmY6jHxMP7ydsbx5fN2KrFZRMCDubSZFNWRQEhJAxnJHKz"
+			]
+		},
+		"smart_contracts/interfaces/IUniswapV2Pair.sol": {
+			"keccak256": "0x19bcc06123e52e6a27fcd7bfc0425f5d820180e72d8c3868c30cef081977ce8a",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://364fba1766651f420a4e6b7326559d7e4a273560637caa12bccadbe2548bc58d",
+				"dweb:/ipfs/QmRQ1HkpWP2QJ3V6YX2Gm8kqgQT3evqbWpCMAwsQAgrDur"
+			]
+		},
+		"smart_contracts/interfaces/IUniswapV3Pool.sol": {
+			"keccak256": "0xed93f9446db1ff67b85e9fb1d11b82bce9eed18f8d3c63a8ca097950bea0470c",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://2b91f519847c4f2adbf5eb3b11f661ab99961e6425bdab29125a2bafc2177861",
+				"dweb:/ipfs/QmQFPBbtMDg5joWu9KsSLt1B7ZfPSgphkquE78L8fLghhJ"
+			]
+		},
+		"smart_contracts/interfaces/IUniswapV3Quoter.sol": {
+			"keccak256": "0x39c6bcd472948d65ed1e31840f216fcb25ff8244da0b533a9901782606a8926f",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://0fb57845f161ae399df5001218c6fa85c7287c47b56f35a3ee3a4c28fdbce16c",
+				"dweb:/ipfs/QmWHNYeUCyqHMWceKoonHsNcz6f8HPHZ6bUoQnVx5TPtQx"
+			]
+		}
+	},
+	"version": 1
+}

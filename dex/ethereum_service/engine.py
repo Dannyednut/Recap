@@ -12,11 +12,11 @@ import os
 
 # Add shared modules to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
-from base_engine import BaseEngine
-from models.arbitrage_models import ExecutionResult
+from ..shared.base_engine import BaseEngine
+from ..shared.models.arbitrage_models import ExecutionResult
+from ..shared.erc20_helper import ERC20Helper
 
 from .config import EthereumConfig
-from .erc20_helper import ERC20Helper
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,22 @@ class EthereumEngine(BaseEngine):
                 "type": "legacy"
             }
     
+    async def approve_spender(self, token: str, owner: str, spender: str, amount: int) -> str:
+        """Ensure allowance is enough; approve spender if needed."""
+        try:
+            allowance = await self.erc20_helper.get_allowance(token, spender)
+            if allowance < amount:
+                tx = await self.erc20_helper.build_approve_transaction(token, spender, amount)
+                tx_hash = await self.send_transaction(tx)
+                logger.info(f"Approved {spender} to spend {amount} of {token}")
+                return tx_hash
+
+            return None  # Already enough allowance
+                
+        except Exception as e:
+            logger.error(f"approve_spender failed for {token}: {e}")
+            raise
+
     async def execute_transaction(self, tx_data: Dict[str, Any]) -> str:
         """Execute transaction and return tx hash"""
         try:
@@ -273,6 +289,16 @@ class EthereumEngine(BaseEngine):
         """Get latest block number"""
         return await self.w3.eth.block_number
     
+    async def shutdown(self) -> None:
+        """Shutdown engine"""
+        try:
+            if self.w3:
+                # Close any open connections
+                pass
+            logger.info("BSC engine shutdown complete")
+        except Exception as e:
+            logger.error(f"Error shutting down BSC engine: {e}")
+
     async def estimate_gas(self, tx_data: Dict[str, Any]) -> int:
         """Estimate gas for transaction"""
         try:
@@ -371,6 +397,9 @@ class EthereumEngine(BaseEngine):
             # Add nonce if not present
             if 'nonce' not in tx:
                 tx['nonce'] = await self.w3.eth.get_transaction_count(self.wallet_address)
+            
+            if 'gasPrice' not in tx:
+                tx['gasPrice'] = await self.get_gas_price()
             
             # Sign and send transaction
             signed_txn = self.account.sign_transaction(tx)
@@ -500,14 +529,14 @@ class EthereumEngine(BaseEngine):
             logger.error(f"Error saving opportunity: {e}")
             return False
     
-    async def get_opportunities(self, max_age_seconds: int = 300) -> list:
+    async def get_opportunities(self, op_type: str, max_age_seconds: int = 300) -> list:
         """Get cached opportunities that are still fresh"""
         try:
             current_time = time.time()
             fresh_opportunities = []
             
             for opp_id, opp_data in self.opportunities_cache.items():
-                if current_time - opp_data['timestamp'] <= max_age_seconds:
+                if current_time - opp_data['timestamp'] <= max_age_seconds and opp_data['type'] == op_type:
                     fresh_opportunities.append(opp_data['opportunity'])
             
             return fresh_opportunities
