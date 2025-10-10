@@ -18,6 +18,7 @@ import aiohttp
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from web3 import AsyncWeb3
+from web3.types import TxParams
 
 from dataclasses import dataclass
 

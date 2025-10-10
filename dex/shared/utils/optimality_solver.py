@@ -51,35 +51,41 @@ class V2PoolState(NamedTuple):
 # ==========================================================
 
 class Adapter:
-    def __init__(self, adapter: UniswapV2Adapter | UniswapV3Adapter):
+    def __init__(self, adapter):
         self.adapter = adapter
 
-    def get_decimals(self, token_address: str) -> int:
-        return self.adapter.engine.erc20_helper.get_token_info(token_address)["decimals"]
+    async def get_decimals(self, token_address: str) -> int:
+        decimals = await self.adapter.engine.erc20_helper.get_token_info(token_address)["decimals"]
+        return decimals
+
         
-    def get_pool_info(self, pool_address: str):
-        return self.adapter._get_pool_info(pool_address)
+    async def get_pool_info(self, pool_address: str):
+        pool_info = await self.adapter._get_pool_info(pool_address)
+        return pool_info
 
     def sqrt_price_x96_to_float(self, sqrt_price_x96: int) -> float:
         return float(sqrt_price_x96) / Q96
 
-    def get_tickBitmap(self, pool_address: str, word_pos: int) -> int:
-        return self.adapter.get_tickBitmap(pool_address, word_pos)
+    async def get_tickBitmap(self, pool_address: str, word_pos: int) -> int:
+        bitmap = await self.adapter.get_tickBitmap(pool_address, word_pos)
+        return bitmap
 
-    def get_nearest_initialized_tick_price(self, pool_address: str, current_tick: int, is_token0_in: bool) -> int:
+    async def get_nearest_initialized_tick_price(self, pool_address: str, current_tick: int, is_token0_in: bool) -> int:
         zero_for_one = is_token0_in
-        next_tick_index = UniswapTickMath.next_initialized_tick_within_one_word(
+        async def tick_bitmap_func(word_pos):
+            return await self.get_tickBitmap(pool_address, word_pos)
+        next_tick_index = await UniswapTickMath.next_initialized_tick_within_one_word(
             tick=current_tick,
             tick_spacing=TICK_SPACING,
             zero_for_one=zero_for_one,
-            tick_bitmap_func=lambda word_pos: self.get_tickBitmap(pool_address, word_pos)
+            tick_bitmap_func=tick_bitmap_func
         )
         return UniswapTickMath.get_sqrt_price_at_tick(next_tick_index)
 
 
-def fetch_live_v3_pool_state(pool_address: str, token_in: str, token_out: str, adapter_protocol: UniswapV3Adapter) -> Optional[V3PoolState]:
+async def fetch_live_v3_pool_state(pool_address: str, token_in: str, token_out: str, adapter_protocol: UniswapV3Adapter) -> Optional[V3PoolState]:
     adapter = Adapter(adapter_protocol)
-    pool_info = adapter.get_pool_info(pool_address)
+    pool_info = await adapter.get_pool_info(pool_address)
     if not pool_info or pool_info["type"] != "v3":
         return None
 
@@ -88,7 +94,7 @@ def fetch_live_v3_pool_state(pool_address: str, token_in: str, token_out: str, a
 
     current_tick = pool_info["tick"]
     sqrt_price_x96_current = pool_info["sqrtPriceX96"]
-    sqrt_price_x96_next = adapter.get_nearest_initialized_tick_price(pool_address, current_tick, is_token0_in)
+    sqrt_price_x96_next = await adapter.get_nearest_initialized_tick_price(pool_address, current_tick, is_token0_in)
 
     liquidity_L = pool_info["liquidity"] / (10**DECIMALS)
     sqrt_price_p_current = adapter.sqrt_price_x96_to_float(sqrt_price_x96_current)
@@ -107,16 +113,16 @@ def fetch_live_v3_pool_state(pool_address: str, token_in: str, token_out: str, a
     )
 
 
-def fetch_live_v2_pool_state(pool_address: str, token_in: str, token_out: str, adapter_protocol: UniswapV2Adapter) -> Optional[V2PoolState]:
+async def fetch_live_v2_pool_state(pool_address: str, token_in: str, token_out: str, adapter_protocol: UniswapV2Adapter) -> Optional[V2PoolState]:
     adapter = Adapter(adapter_protocol)
-    pool_info = adapter.get_pool_info(pool_address)
+    pool_info = await adapter.get_pool_info(pool_address)
     if not pool_info or pool_info["type"] != "v2":
         return None
 
     token0 = pool_info["token0"]
     token1 = pool_info["token1"]
-    decimals0 = adapter.get_decimals(token0)
-    decimals1 = adapter.get_decimals(token1)
+    decimals0 = await adapter.get_decimals(token0)
+    decimals1 = await adapter.get_decimals(token1)
     reserve0 = pool_info["reserve0"] / (10**decimals0)
     reserve1 = pool_info["reserve1"] / (10**decimals1)
     is_token0_in = (token_in.lower() == token0.lower())
@@ -254,9 +260,9 @@ def find_optimal_borrow_amount(max_amount: float, profit_func: Callable[[float],
 # --- Unified Entry Points ---
 # ==========================================================
 
-def calcBorrowAmountV2(pools: list, borrow_token: str, intermediate_token: str, adapter: UniswapV2Adapter, mode: int):
-    pool1 = fetch_live_v2_pool_state(pools[0], borrow_token, intermediate_token, adapter)
-    pool2 = fetch_live_v2_pool_state(pools[1], intermediate_token, borrow_token, adapter) if mode == 0 else None
+async def calcBorrowAmountV2(pools: list, borrow_token: str, intermediate_token: str, adapter: UniswapV2Adapter, mode: int):
+    pool1 = await fetch_live_v2_pool_state(pools[0], borrow_token, intermediate_token, adapter)
+    pool2 = await fetch_live_v2_pool_state(pools[1], intermediate_token, borrow_token, adapter) if mode == 0 else None
     if not pool1:
         logger.error("❌ V2 pool1 missing.")
         return 0.0, 0.0
@@ -267,9 +273,9 @@ def calcBorrowAmountV2(pools: list, borrow_token: str, intermediate_token: str, 
     return opt_amt, v2_func(opt_amt)
 
 
-def calcBorrowAmountV3(pools: list, borrow_token: str, intermediate_token: str, adapter: UniswapV3Adapter, mode: int):
-    pool1 = fetch_live_v3_pool_state(pools[0], borrow_token, intermediate_token, adapter)
-    pool2 = fetch_live_v3_pool_state(pools[1], intermediate_token, borrow_token, adapter) if mode == 0 else None
+async def calcBorrowAmountV3(pools: list, borrow_token: str, intermediate_token: str, adapter: UniswapV3Adapter, mode: int):
+    pool1 = await fetch_live_v3_pool_state(pools[0], borrow_token, intermediate_token, adapter)
+    pool2 = await fetch_live_v3_pool_state(pools[1], intermediate_token, borrow_token, adapter) if mode == 0 else None
     if not pool1:
         logger.error("❌ V3 pool1 missing.")
         return 0.0, 0.0

@@ -10,6 +10,7 @@ class BSCConfig:
     # Network Configuration
     CHAIN_ID = _network_config["chain_id"]
     CHAIN_NAME = _network_config["chain_name"]
+    NETWORK = _network_config["network_name"]
     RPC_URL = _network_config["rpc_url"]
     WSS_URL = _network_config["ws_url"]
     
@@ -24,7 +25,7 @@ class BSCConfig:
     # Trading Configuration
     MIN_PROFIT_THRESHOLD = float(os.getenv("BSC_MIN_PROFIT_THRESHOLD", "0.3"))  # %
     MAX_SLIPPAGE = float(os.getenv("BSC_MAX_SLIPPAGE", "0.5"))  # %
-    MAX_TRADE_SIZE_BNB = float(os.getenv("BSC_MAX_TRADE_SIZE", "5.0"))
+    MAX_TRADE_SIZE_ETH = float(os.getenv("BSC_MAX_TRADE_SIZE", "5.0"))
     
     # DEX Configuration (automatically switches based on MAINNET setting)
     PANCAKESWAP_V2_ROUTER = _network_config["dexes"]["pancakeswap_v2"]["router"]

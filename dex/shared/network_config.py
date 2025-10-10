@@ -19,7 +19,7 @@ class NetworkConfig:
             return {
                 "chain_id": 1,
                 "chain_name": "ethereum",
-                "network_name": "ethereum-mainnet",
+                "network_name": "mainnet",
                 "rpc_url": os.getenv("ETH_RPC_URL", "https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY"),
                 "ws_url": os.getenv("ETH_WSS_URL", "wss://eth-mainnet.g.alchemy.com/v2/YOUR_KEY"),
                 "explorer_url": "https://etherscan.io",
@@ -66,9 +66,9 @@ class NetworkConfig:
             return {
                 "chain_id": 11155111,  # Sepolia
                 "chain_name": "ethereum",
-                "network_name": "ethereum-sepolia",
-                "rpc_url": os.getenv("ETH_RPC_URL", "https://eth-sepolia.g.alchemy.com/v2/YOUR_KEY"),
-                "ws_url": os.getenv("ETH_WSS_URL", "wss://eth-sepolia.g.alchemy.com/v2/YOUR_KEY"),
+                "network_name": "sepolia",
+                "rpc_url": os.getenv("SEPOLIA_RPC_URL", "https://eth-sepolia.g.alchemy.com/v2/YOUR_KEY"),
+                "ws_url": os.getenv("SEPOLIA_WSS_URL", "wss://eth-sepolia.g.alchemy.com/v2/YOUR_KEY"),
                 "explorer_url": "https://sepolia.etherscan.io",
                 "tokens": {
                     "WETH": "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",
@@ -79,17 +79,17 @@ class NetworkConfig:
                 },
                 "dexes": {
                     "uniswap_v2": {
-                        "factory": "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f",
-                        "router": "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
+                        "factory": "0xF62c03E08ada871A0bEb309762E260a7a6a880E6",
+                        "router": "0xeE567Fe1712Faf6149d80dA1E6934E354124CfE3",
                     },
                     "uniswap_v3": {
-                        "factory": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
-                        "router": "0xE592427A0AEce92De3Edee1F18E0157C05861564",
-                        "quoter": "0xb27308f9F90D607463bb33eA1BeBb41C27CE5AB6",
+                        "factory": "0x0227628f3F023bb0B980b67D528571c95c6DaC1c",
+                        "router": "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E",
+                        "quoter": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3",
                     },
                     "sushiswap_v2": {
-                        "factory": "0xC0AEe478e3658e2610c5F7A4A2E1777cE9e4f2Ac",
-                        "router": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+                        "factory": "0x734583f62Bb6ACe3c9bA9bd5A53143CA2Ce8C55A",
+                        "router": "0xeaBcE3E74EF41FB40024a21Cc2ee2F5dDc615791",
                     },
                     "curve": {
                         "address_provider": None,  # No official Curve on Sepolia
@@ -117,7 +117,7 @@ class NetworkConfig:
             return {
                 "chain_id": 56,
                 "chain_name": "bsc",
-                "network_name": "bsc-mainnet",
+                "network_name": "mainnet",
                 "rpc_url": os.getenv("BSC_RPC_URL", "https://bsc-dataseed1.binance.org/"),
                 "ws_url": os.getenv("BSC_WSS_URL", "wss://bsc-ws-node.nariox.org:443"),
                 "explorer_url": "https://bscscan.com",
@@ -163,9 +163,9 @@ class NetworkConfig:
             return {
                 "chain_id": 97,
                 "chain_name": "bsc",
-                "network_name": "bsc-testnet",
-                "rpc_url": os.getenv("BSC_RPC_URL", "https://data-seed-prebsc-1-s1.binance.org:8545/"),
-                "ws_url": os.getenv("BSC_WSS_URL", "wss://bsc-testnet.nodereal.io/ws/v1/YOUR_KEY"),
+                "network_name": "testnet",
+                "rpc_url": os.getenv("BSC_TESTNET_RPC_URL", "https://data-seed-prebsc-1-s1.binance.org:8545/"),
+                "ws_url": os.getenv("BSC_TESTNET_WSS_URL", "wss://bsc-testnet.nodereal.io/ws/v1/YOUR_KEY"),
                 "explorer_url": "https://testnet.bscscan.com",
                 "tokens": {
                     "WBNB": "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd",
@@ -177,6 +177,15 @@ class NetworkConfig:
                     "pancakeswap_v2": {
                         "factory": "0x6725F303b657a9451d8BA641348b6761A6CC7a17",
                         "router": "0xD99D1c33F9fC3444f8101754aBC46c52416550D1",
+                    },
+                    "pancakeswap_v3": {
+                        "factory": "0x0BFbCF9fa4f9C56B0F40a671Ad40E0805A091865",
+                        "router": "0x9a489505a00cE272eAa5e07Dba6491314CaE3796",
+                        "quoter": "0xbC203d7f83677c7ed3F7acEc959963E7F4ECC5C2",
+                    },
+                    "biswap": {
+                        "factory": "0x858E3312ed3A876947EA49d572A7C42DE08af7EE",
+                        "router": "0x3a6d8cA21D1CF76F653A67577FA0D27453350dD8",
                     },
                     "curve": {
                         "address_provider": None,  # No official Curve on BSC testnet
@@ -204,7 +213,7 @@ class NetworkConfig:
             return {
                 "chain_id": 137,
                 "chain_name": "polygon",
-                "network_name": "polygon-mainnet",
+                "network_name": "mainnet",
                 "rpc_url": os.getenv("POLYGON_RPC_URL", "https://polygon-rpc.com/"),
                 "ws_url": os.getenv("POLYGON_WSS_URL", "wss://polygon-rpc.com/"),
                 "explorer_url": "https://polygonscan.com",
@@ -249,12 +258,12 @@ class NetworkConfig:
             }
         else:
             return {
-                "chain_id": 80001,
+                "chain_id": 80002,
                 "chain_name": "polygon",
-                "network_name": "polygon-mumbai",
-                "rpc_url": os.getenv("POLYGON_RPC_URL", "https://rpc-mumbai.maticvigil.com/"),
-                "ws_url": os.getenv("POLYGON_WSS_URL", "wss://rpc-mumbai.maticvigil.com/ws"),
-                "explorer_url": "https://mumbai.polygonscan.com",
+                "network_name": "amoy",
+                "rpc_url": os.getenv("AMOY_RPC_URL", "https://rpc-mumbai.maticvigil.com/"),
+                "ws_url": os.getenv("AMOY_WSS_URL", "wss://rpc-mumbai.maticvigil.com/ws"),
+                "explorer_url": "https://amoy.polygonscan.com",
                 "tokens": {
                     "WMATIC": "0x9c3C9283D3e44854697Cd22D3Faa240Cfb032889",
                     "USDC": "0xe6b8a5CF854791412c1f6EFC7CAf629f5Df1c747",

@@ -178,6 +178,7 @@ from .flashbots_relay import FlashbotsRelay
 class MEVRelayFactory:
     @staticmethod
     def create_relay(chain_id: int, w3: AsyncWeb3, private_key: str) -> BaseMEVRelay:
+        # Mainnet chains
         if chain_id == 1:
             # Use upgraded FlashbotsRelay wrapped to BaseMEVRelay interface
             return FlashbotsRelayAdapter(w3, private_key)
@@ -187,6 +188,15 @@ class MEVRelayFactory:
             return PolygonMEVRelay(w3, private_key)
         elif chain_id == 101:
             return SolanaMEVRelay(w3, private_key)
+        # Testnet chains - use same relay implementations but with testnet configurations
+        elif chain_id == 11155111:  # Ethereum Sepolia
+            return FlashbotsRelayAdapter(w3, private_key)  # Flashbots supports Sepolia
+        elif chain_id == 97:  # BSC Testnet
+            return BSCMEVRelay(w3, private_key)  # BSC MEV relay for testnet
+        elif chain_id == 80001:  # Polygon Mumbai
+            return PolygonMEVRelay(w3, private_key)  # Polygon MEV relay for testnet
+        elif chain_id == 80002: # Polygon Amoy
+            return PolygonMEVRelay(w3, private_key)
         else:
             raise ValueError(f"Unsupported chain ID: {chain_id}")
 

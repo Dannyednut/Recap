@@ -16,7 +16,7 @@ class BaseArbitrageStrategy(ABC):
         pass
     
     @abstractmethod
-    async def execute_arbitrage(self, opportunity: Dict[str, Any]) -> Dict[str, Any]:
+    async def execute_opportunity(self, opportunity: Dict[str, Any]) -> Dict[str, Any]:
         """Execute arbitrage with flashloan"""
         pass
 

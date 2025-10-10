@@ -15,6 +15,7 @@ from dex.shared.models.arbitrage_models import (
     Token,
     ExecutionResult
 )
+from dex.shared.interfaces.base_engine import BaseArbitrageStrategy
 
 # Protocol utilities
 from dex.shared.protocols.protocol_manager import ProtocolManager
@@ -26,7 +27,7 @@ from dex.shared.utils.optimality_solver import calcBorrowAmountV2, calcBorrowAmo
 PRIORITY_TOKENS = {"USDT", "USDC", "WETH", "WBTC", "DAI"}  # used to filter/score triangles
 
 
-class TriangularArbitrageEngine:
+class TriangularArbitrageEngine(BaseArbitrageStrategy):
     """
     Triangular arbitrage engine that:
       - discovers triangular paths per adapter/dex,
@@ -63,6 +64,8 @@ class TriangularArbitrageEngine:
         self.path_lookup: Dict[str, List[Tuple[str, str, str]]] = {}  # token -> paths that include it
         self.reconnect_delay = getattr(self.engine, "reconnect_delay", 30)
         self.running = False
+        self.scanning = False
+        self.is_initialized = False
 
         # parameters
         self.min_profit_pct = Decimal("0.2")  # 0.2% default triangular profit threshold
@@ -75,21 +78,13 @@ class TriangularArbitrageEngine:
     # ---------------------------
     async def initialize(self) -> None:
         """Initialize adapters from protocol manager and prepare discovery"""
+        if self.is_initialized:
+            return self.is_initialized
+
         logger.info("Initializing TriangularArbitrageEngine...")
         # Ensure protocol manager is initialized
         if not self.pm.is_initialized:
             await self.pm.initialize()
-
-        # Populate adapters mapping
-        self.adapters = self.pm.adapters  # already created by ProtocolManager
-
-        # Initialize adapters that still need init
-        init_tasks = []
-        for name, adapter in self.adapters.items():
-            if getattr(adapter, "_initialized", False) is False:
-                init_tasks.append(adapter.initialize())
-        if init_tasks:
-            await asyncio.gather(*init_tasks, return_exceptions=True)
 
         # Swap orchestrator for router-level execution
         self.swap_orchestrator = SwapOrchestrator(self.engine, self.chain, self.pm)
@@ -97,6 +92,8 @@ class TriangularArbitrageEngine:
         # discover token lists & candidate triangular paths for each adapter
         await self._discover_all_adapter_paths()
         logger.info("TriangularArbitrageEngine initialized.")
+        self.is_initialized = True
+        return self.is_initialized
 
     async def _discover_all_adapter_paths(self) -> None:
         """
@@ -201,7 +198,7 @@ class TriangularArbitrageEngine:
         if self.running:
             return
         self.running = True
-        logger.info("Starting triangular monitoring tasks...")
+        logger.info(f"[{self.chain.title()}] Starting triangular monitoring tasks...")
 
         # Tasks per adapter
         for dex_name, adapter in self.adapters.items():
@@ -214,6 +211,23 @@ class TriangularArbitrageEngine:
 
         if self._monitor_tasks:
             await asyncio.gather(*self._monitor_tasks, return_exceptions=True)
+
+    async def start_scanning(self):
+        """Start background scanning tasks."""
+        logger.info(f"[{self.chain.title()}] Starting triangular scanning tasks...")
+        if self.scanning:
+            logger.info(f"[{self.chain.title()}] Already scanning, returning early")
+            return
+        self.scanning = True
+        
+        logger.info(f"[{self.chain.title()}] Triangular arbitrage starting {len(self.adapters)} adapters")
+        for dex_name, adapter in self.adapters.items():
+            task = asyncio.create_task(self._adapter_monitor_loop(dex_name, adapter))
+            self._monitor_tasks.append(task)
+            logger.info(f"[{self.chain.title()}] Started triangular monitoring task for {dex_name}")
+        
+        logger.info(f"[{self.chain.title()}] Triangular arbitrage started {len(self._monitor_tasks)} monitoring tasks")
+        # Don't await - let tasks run in background
 
     async def stop_monitoring(self):
         """Stop background tasks."""
@@ -229,7 +243,7 @@ class TriangularArbitrageEngine:
            - build a list of token pairs from paths and call adapter.get_multiple_prices()
            - store top-of-book rates in price_cache
         """
-        logger.info(f"[{dex_name}] monitor loop started")
+        logger.info(f"[{self.chain.title()}] [{dex_name}] monitor loop started")
         while self.running:
             try:
                 paths = self.paths_by_dex.get(dex_name, [])[:200]  # limit per interval
@@ -409,7 +423,7 @@ class TriangularArbitrageEngine:
     # ---------------------------
     # Execution
     # ---------------------------
-    async def execute_opportunity(self, opportunity: ArbitrageOpportunity, amount_in: Decimal | None = None, mode: str = "contract_executor") -> ExecutionResult:
+    async def execute_opportunity(self, opportunity: ArbitrageOpportunity, amount_in: Decimal = None, mode: str = "contract_executor") -> ExecutionResult:
         """
         Execute a triangular opportunity.
         mode:
@@ -428,9 +442,9 @@ class TriangularArbitrageEngine:
 
                 # Use arbitrary amountIn
                 if opportunity.buy_pair.protocol_version == 'v2':
-                    amountIn = calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 1)
+                    amountIn = await calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 1)
                 elif opportunity.buy_pair.protocol_version == 'v3':
-                    amountIn = calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 1)
+                    amountIn = await calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 1)
                 
                 try:
                     tx_hash = await self.contract_executor.execute_arbitrage(

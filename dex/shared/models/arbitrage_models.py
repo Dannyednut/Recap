@@ -6,9 +6,9 @@ from datetime import datetime
 @dataclass
 class Token:
     address: str
-    symbol: str
-    decimals: int
-    name: str
+    symbol: str = None
+    decimals: int = None
+    name: str = None
 
 @dataclass
 class DexPair:

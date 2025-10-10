@@ -93,8 +93,11 @@ class OpportunityAggregator:
             # Update metrics
             await self._update_metrics(opportunities, final_opportunities)
             
-            logger.info(f"Processed {len(opportunities)} → {len(final_opportunities)} opportunities")
-            return final_opportunities
+            # Apply sophisticated optimization
+            optimized_opportunities = await self.optimize_opportunity_selection(final_opportunities)
+            
+            logger.info(f"Processed {len(opportunities)} → {len(optimized_opportunities)} opportunities (sophisticated)")
+            return optimized_opportunities
             
         except Exception as e:
             logger.error(f"Error processing opportunities: {e}")
@@ -279,53 +282,6 @@ class OpportunityAggregator:
     async def get_metrics(self) -> OpportunityMetrics:
         """Get current aggregator metrics"""
         return self.metrics
-        
-    
-    async def initialize(self) -> None:
-        """Initialize opportunity aggregator"""
-        logger.info("Initializing Opportunity Aggregator...")
-        
-        # Start background tasks
-        asyncio.create_task(self._cleanup_expired_opportunities())
-        asyncio.create_task(self._cross_chain_analyzer())
-        asyncio.create_task(self._metrics_updater())
-        
-        logger.info("Opportunity Aggregator initialized")
-    
-    async def process_opportunities(
-        self, 
-        raw_opportunities: List[ArbitrageOpportunity]
-    ) -> List[ArbitrageOpportunity]:
-        """Process and filter raw opportunities"""
-        try:
-            logger.debug(f"Processing {len(raw_opportunities)} raw opportunities")
-            
-            # Filter and validate opportunities
-            filtered_opportunities = []
-            
-            for opportunity in raw_opportunities:
-                if await self._validate_opportunity(opportunity):
-                    # Enhance opportunity with additional data
-                    enhanced_opportunity = await self._enhance_opportunity(opportunity)
-                    if enhanced_opportunity:
-                        filtered_opportunities.append(enhanced_opportunity)
-            
-            # Sort by profitability
-            filtered_opportunities.sort(
-                key=lambda x: x.profit_usd, 
-                reverse=True
-            )
-            
-            # Update history and cache
-            self.opportunity_history.extend(filtered_opportunities)
-            await self._update_profitability_cache(filtered_opportunities)
-            
-            logger.info(f"Processed {len(filtered_opportunities)} profitable opportunities")
-            return filtered_opportunities
-            
-        except Exception as e:
-            logger.error(f"Error processing opportunities: {e}")
-            return []
     
     async def _validate_opportunity(self, opportunity: ArbitrageOpportunity) -> bool:
         """Validate if opportunity meets criteria"""
@@ -607,3 +563,280 @@ class OpportunityAggregator:
             history = [op for op in history if op.chain == chain]
         
         return history
+    
+    # ===== ENHANCED SOPHISTICATED OPPORTUNITY MANAGEMENT =====
+    
+    async def analyze_opportunity_patterns(self) -> Dict[str, Any]:
+        """Analyze patterns in opportunity data for optimization"""
+        try:
+            analysis = {
+                'chain_performance': {},
+                'strategy_effectiveness': {},
+                'time_patterns': {},
+                'profit_distribution': {},
+                'recommendations': []
+            }
+            
+            if not self.opportunity_history:
+                return analysis
+            
+            # Chain performance analysis
+            chain_stats = {}
+            for op in self.opportunity_history:
+                if op.chain not in chain_stats:
+                    chain_stats[op.chain] = {'count': 0, 'total_profit': Decimal('0'), 'avg_execution_time': 0.0}
+                
+                chain_stats[op.chain]['count'] += 1
+                chain_stats[op.chain]['total_profit'] += op.profit_usd
+                if hasattr(op, 'execution_time'):
+                    chain_stats[op.chain]['avg_execution_time'] += op.execution_time
+            
+            for chain, stats in chain_stats.items():
+                analysis['chain_performance'][chain] = {
+                    'opportunity_count': stats['count'],
+                    'total_profit': float(stats['total_profit']),
+                    'average_profit': float(stats['total_profit'] / stats['count']) if stats['count'] > 0 else 0,
+                    'average_execution_time': stats['avg_execution_time'] / stats['count'] if stats['count'] > 0 else 0
+                }
+            
+            # Strategy effectiveness analysis
+            strategy_stats = {}
+            for op in self.opportunity_history:
+                strategy = getattr(op, 'type', 'unknown')
+                if strategy not in strategy_stats:
+                    strategy_stats[strategy] = {'count': 0, 'total_profit': Decimal('0'), 'success_count': 0}
+                
+                strategy_stats[strategy]['count'] += 1
+                strategy_stats[strategy]['total_profit'] += op.profit_usd
+                if getattr(op, 'success', True):  # Assume success if not specified
+                    strategy_stats[strategy]['success_count'] += 1
+            
+            for strategy, stats in strategy_stats.items():
+                analysis['strategy_effectiveness'][strategy] = {
+                    'opportunity_count': stats['count'],
+                    'total_profit': float(stats['total_profit']),
+                    'success_rate': (stats['success_count'] / stats['count'] * 100) if stats['count'] > 0 else 0,
+                    'average_profit': float(stats['total_profit'] / stats['count']) if stats['count'] > 0 else 0
+                }
+            
+            # Generate recommendations
+            best_chain = max(analysis['chain_performance'].items(), key=lambda x: x[1]['average_profit'])[0] if analysis['chain_performance'] else None
+            best_strategy = max(analysis['strategy_effectiveness'].items(), key=lambda x: x[1]['average_profit'])[0] if analysis['strategy_effectiveness'] else None
+            
+            if best_chain:
+                analysis['recommendations'].append(f"Focus on {best_chain} chain for highest average profit")
+            if best_strategy:
+                analysis['recommendations'].append(f"Prioritize {best_strategy} strategy for best returns")
+            
+            return analysis
+            
+        except Exception as e:
+            logger.error(f"Error analyzing opportunity patterns: {e}")
+            return {'error': str(e)}
+    
+    async def optimize_opportunity_selection(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Optimize opportunity selection based on historical patterns and current market conditions"""
+        try:
+            if not opportunities:
+                return []
+            
+            # Enhanced scoring system
+            scored_opportunities = []
+            
+            for op in opportunities:
+                score = await self._calculate_sophisticated_score(op)
+                op.sophisticated_score = score
+                scored_opportunities.append(op)
+            
+            # Sort by sophisticated score
+            scored_opportunities.sort(key=lambda x: x.sophisticated_score, reverse=True)
+            
+            # Apply diversification strategy
+            diversified = await self._apply_diversification_strategy(scored_opportunities)
+            
+            # Final selection with risk management
+            final_selection = await self._apply_risk_management(diversified)
+            
+            logger.info(f"Optimized selection: {len(opportunities)} → {len(final_selection)} opportunities")
+            return final_selection
+            
+        except Exception as e:
+            logger.error(f"Error optimizing opportunity selection: {e}")
+            return opportunities[:10]  # Fallback
+    
+    async def _calculate_sophisticated_score(self, opportunity: ArbitrageOpportunity) -> float:
+        """Calculate sophisticated scoring for opportunity selection"""
+        try:
+            base_score = float(opportunity.profit_usd)
+            
+            # Historical performance multiplier
+            chain_multiplier = await self._get_chain_performance_multiplier(opportunity.chain)
+            strategy_multiplier = await self._get_strategy_performance_multiplier(getattr(opportunity, 'type', 'cross'))
+            
+            # Market condition adjustments
+            liquidity_score = min(2.0, float(opportunity.total_liquidity_usd) / 50000)  # Cap at 2x
+            gas_efficiency = max(0.1, 1.0 - (float(opportunity.gas_cost_usd) / float(opportunity.profit_usd)))
+            
+            # Time sensitivity (MEV opportunities get higher scores)
+            time_sensitivity = 1.0
+            if hasattr(opportunity, 'type') and opportunity.type in ['mempool_backrun', 'mev']:
+                time_sensitivity = 2.0
+            
+            # Flash loan enhancement potential
+            flash_loan_potential = 1.0
+            if opportunity.profit_usd >= Decimal('100'):
+                flash_loan_potential = 1.3
+            
+            sophisticated_score = (
+                base_score * 
+                chain_multiplier * 
+                strategy_multiplier * 
+                liquidity_score * 
+                gas_efficiency * 
+                time_sensitivity * 
+                flash_loan_potential
+            )
+            
+            return sophisticated_score
+            
+        except Exception as e:
+            logger.error(f"Error calculating sophisticated score: {e}")
+            return float(opportunity.profit_usd)
+    
+    async def _get_chain_performance_multiplier(self, chain: str) -> float:
+        """Get performance multiplier based on historical chain performance"""
+        try:
+            chain_history = [op for op in self.opportunity_history if op.chain == chain]
+            if not chain_history:
+                return 1.0
+            
+            success_rate = len([op for op in chain_history if getattr(op, 'success', True)]) / len(chain_history)
+            avg_profit = sum(float(op.profit_usd) for op in chain_history) / len(chain_history)
+            
+            # Higher multiplier for chains with better performance
+            performance_multiplier = (success_rate * 0.7) + (min(avg_profit / 100, 1.0) * 0.3)
+            return max(0.5, min(1.5, performance_multiplier))
+            
+        except Exception as e:
+            logger.error(f"Error calculating chain performance multiplier: {e}")
+            return 1.0
+    
+    async def _get_strategy_performance_multiplier(self, strategy: str) -> float:
+        """Get performance multiplier based on historical strategy performance"""
+        try:
+            strategy_history = [op for op in self.opportunity_history if getattr(op, 'type', 'cross') == strategy]
+            if not strategy_history:
+                return 1.0
+            
+            success_rate = len([op for op in strategy_history if getattr(op, 'success', True)]) / len(strategy_history)
+            avg_profit = sum(float(op.profit_usd) for op in strategy_history) / len(strategy_history)
+            
+            # Strategy-specific adjustments
+            strategy_bonus = 1.0
+            if strategy in ['mempool_backrun', 'mev']:
+                strategy_bonus = 1.2  # MEV strategies get bonus
+            elif strategy == 'triangular':
+                strategy_bonus = 1.1  # Triangular arbitrage slight bonus
+            
+            performance_multiplier = (success_rate * 0.8) + (min(avg_profit / 100, 1.0) * 0.2)
+            return max(0.5, min(1.5, performance_multiplier * strategy_bonus))
+            
+        except Exception as e:
+            logger.error(f"Error calculating strategy performance multiplier: {e}")
+            return 1.0
+    
+    async def _apply_diversification_strategy(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Apply diversification strategy to reduce risk concentration"""
+        try:
+            diversified = []
+            chain_counts = {}
+            strategy_counts = {}
+            
+            # Limits for diversification
+            max_per_chain = 5
+            max_per_strategy = 7
+            
+            for op in opportunities:
+                chain = op.chain
+                strategy = getattr(op, 'type', 'cross')
+                
+                chain_count = chain_counts.get(chain, 0)
+                strategy_count = strategy_counts.get(strategy, 0)
+                
+                # Apply diversification limits
+                if chain_count < max_per_chain and strategy_count < max_per_strategy:
+                    diversified.append(op)
+                    chain_counts[chain] = chain_count + 1
+                    strategy_counts[strategy] = strategy_count + 1
+                
+                # Stop when we have enough diversified opportunities
+                if len(diversified) >= 20:
+                    break
+            
+            return diversified
+            
+        except Exception as e:
+            logger.error(f"Error applying diversification strategy: {e}")
+            return opportunities[:15]
+    
+    async def _apply_risk_management(self, opportunities: List[ArbitrageOpportunity]) -> List[ArbitrageOpportunity]:
+        """Apply final risk management filters"""
+        try:
+            risk_managed = []
+            total_exposure = Decimal('0')
+            max_total_exposure = Decimal('10000')  # $10k max total exposure
+            
+            for op in opportunities:
+                # Calculate position size based on profit and risk
+                position_size = op.profit_usd * Decimal('10')  # Assume 10x position size
+                
+                # Risk checks
+                if (total_exposure + position_size <= max_total_exposure and
+                    op.profit_usd >= Decimal('5') and  # Minimum profit
+                    getattr(op, 'risk_score', 50) <= 80):  # Maximum risk score
+                    
+                    risk_managed.append(op)
+                    total_exposure += position_size
+            
+            return risk_managed
+            
+        except Exception as e:
+            logger.error(f"Error applying risk management: {e}")
+            return opportunities[:10]
+    
+    async def get_sophisticated_metrics(self) -> Dict[str, Any]:
+        """Get sophisticated metrics and analytics"""
+        try:
+            patterns = await self.analyze_opportunity_patterns()
+            
+            sophisticated_metrics = {
+                'basic_metrics': {
+                    'total_opportunities': self.metrics.total_opportunities,
+                    'profitable_opportunities': self.metrics.profitable_opportunities,
+                    'average_profit_usd': float(self.metrics.average_profit_usd),
+                    'max_profit_usd': float(self.metrics.max_profit_usd),
+                    'success_rate': self.metrics.success_rate
+                },
+                'advanced_analytics': patterns,
+                'mev_opportunities': {
+                    'count': len(self.mev_opportunities),
+                    'total_profit': sum(float(op.profit_usd) for op in self.mev_opportunities),
+                    'average_profit': sum(float(op.profit_usd) for op in self.mev_opportunities) / len(self.mev_opportunities) if self.mev_opportunities else 0
+                },
+                'flash_loan_opportunities': {
+                    'count': len(self.flash_loan_enhanced_opportunities),
+                    'total_profit': sum(float(op.profit_usd) for op in self.flash_loan_enhanced_opportunities),
+                    'average_profit': sum(float(op.profit_usd) for op in self.flash_loan_enhanced_opportunities) / len(self.flash_loan_enhanced_opportunities) if self.flash_loan_enhanced_opportunities else 0
+                },
+                'cross_chain_opportunities': {
+                    'count': len(self.cross_chain_opportunities),
+                    'active_pairs': len(set(op.token_pair for op in self.cross_chain_opportunities))
+                },
+                'configuration': self.config
+            }
+            
+            return sophisticated_metrics
+            
+        except Exception as e:
+            logger.error(f"Error getting sophisticated metrics: {e}")
+            return {'error': str(e)}

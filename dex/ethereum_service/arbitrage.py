@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Callable
 from decimal import Decimal
 from datetime import datetime
 
@@ -43,10 +43,15 @@ class EthereumArbitrageService:
         self.cross_arbitrage = None
         self.triangular_arbitrage = None
         self.mempool_monitor = None
-                
+
+        #Callbacks    
+        self.opportunity_callbacks = []
+        self.execution_callbacks = []
+
         # Telegram notifier for trade results
-        self.telegram_notifier = DEXTelegramNotifier()
+        self.telegram_notifier: DEXTelegramNotifier = None
         
+        self.min_profit_threshold = 0
         self.is_initialized = False
         self.last_health_check = datetime.now()
         self.is_running = False
@@ -89,6 +94,18 @@ class EthereumArbitrageService:
             logger.error(f"Failed to initialize Ethereum Arbitrage Service: {e}")
             raise
     
+    def set_telegram_notifier(self, notifier):
+        """Set the Telegram notifier for trade results"""
+        self.telegram_notifier = notifier
+
+    def add_opportunity_callback(self, callback: Callable):
+        """Add callback for when opportunities are found"""
+        self.opportunity_callbacks.append(callback)
+        
+    def add_execution_callback(self, callback: Callable):
+        """Add callback for when executions complete"""
+        self.execution_callbacks.append(callback)
+
     async def start(self):
         """Start the arbitrage service"""
         try:
@@ -119,16 +136,17 @@ class EthereumArbitrageService:
         if not self.is_initialized:
             logger.warning("Service not initialized")
             return []
-        
         try:
             all_opportunities = []
             
             # Get cross-exchange opportunities
-            cross_ops = await self.engine.get_opportunities("cross_exchange")
-            all_opportunities.extend(cross_ops)
             
-            # Get triangular arbitrage opportunities
-            triangular_ops = await self.engine.get_opportunities("triangular")
+            cross_ops, triangular_ops = asyncio.gather(
+                self.get_cross_opportunities(),
+                self.get_triangular_opps(),
+                return_exceptions=True
+            )
+            all_opportunities.extend(cross_ops)
             all_opportunities.extend(triangular_ops)
             
             # Mempool opportunities are now handled via callbacks
@@ -141,6 +159,54 @@ class EthereumArbitrageService:
             logger.error(f"Error scanning opportunities: {e}")
             return []
 
+    async def get_cross_opportunities(self) -> List[ArbitrageOpportunity]:
+        """Get cross-exchange opportunities"""
+        if not self.is_initialized:
+            logger.warning("Service not initialized")
+            return []
+        
+        try:
+            cross_ops = await self.engine.get_opportunities("cross_exchange")
+            if not cross_ops:
+                return cross_ops
+            for ops in cross_ops:
+                profit = await self.cross_arbitrage.calculate_profit(ops)
+                if profit < self.min_profit_threshold:
+                    continue
+                
+                # Notify callback
+                for callback in self.opportunity_callbacks:
+                    await callback(ops)
+            return cross_ops
+            
+        except Exception as e:
+            logger.error(f"Error getting cross-exchange opportunities: {e}")
+            return []
+    
+    async def get_triangular_opps(self) -> List[ArbitrageOpportunity]:
+        """Get triangular arbitrage opportunities"""
+        if not self.is_initialized:
+            logger.warning("Service not initialized")
+            return []
+        
+        try:
+            triangular_ops = await self.engine.get_opportunities("triangular")
+            if not triangular_ops:
+                return triangular_ops
+            for ops in triangular_ops:
+                profit = await self.triangular_arbitrage.calculate_profit(ops)
+                if profit < self.min_profit_threshold:
+                    continue
+                
+                # Notify callback
+                for callback in self.opportunity_callbacks:
+                    await callback(ops)
+            return triangular_ops
+            
+        except Exception as e:
+            logger.error(f"Error getting triangular arbitrage opportunities: {e}")
+            return []
+    
     async def _handle_mempool_opportunity(self, opportunity: ArbitrageOpportunity):
         """Handle mempool opportunity from monitor callback"""
         try:
@@ -184,6 +250,10 @@ class EthereumArbitrageService:
                     error=f"Unknown opportunity type: {opportunity.strategy_type}"
                 )
             
+            # Notify callbacks
+            for callback in self.execution_callbacks:
+                await callback(opportunity, result)
+
             # Send Telegram notification for completed trade
             if self.telegram_notifier and result:
                 await self.telegram_notifier.send_trade_result(opportunity, result)

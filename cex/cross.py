@@ -25,6 +25,25 @@ class CrossExchange(Engine):
         self.min_profit_threshold = float(config.MIN_PROFIT_THRESHOLD)
         # If desired, you can keep a local lock (but the orchestrator already locks execute)
         self._execution_lock = asyncio.Lock()
+        
+        # Exchange fee tiers mapping for dynamic fee calculation
+        self.exchange_fees = {
+            'binance': 0.001,    # 0.1% standard fee
+            'kucoin': 0.001,     # 0.1% standard fee
+            'okx': 0.0008,       # 0.08% standard fee
+            'bybit': 0.001,      # 0.1% standard fee
+            'huobi': 0.002,      # 0.2% standard fee
+            'gate': 0.002,       # 0.2% standard fee
+            'default': 0.002     # Default 0.2% fee for unknown exchanges
+        }
+        
+        # Configuration for precision and validation
+        self.max_data_age_ms = 2000  # 2 seconds maximum age for price data
+        self.min_order_book_depth = 3  # Minimum depth required for valid calculations
+        self.market_impact_threshold = Decimal('0.5')  # 0.5% maximum acceptable market impact
+        self.min_volume_threshold = Decimal('100')  # Minimum volume in USDT
+        self.execution_delay_factor = Decimal('0.9995')  # 0.05% safety margin per trade
+        self.estimated_transfer_cost = Decimal('2.0')  # Estimated transfer cost in USDT
 
     # -----------------------------
     # Price streams and detection
@@ -67,12 +86,22 @@ class CrossExchange(Engine):
                     self.price_cache[exchange_name] = {}
 
                 if orderbook and orderbook.get('bids') and orderbook.get('asks'):
+                    # Store full orderbook for market impact analysis
                     self.price_cache[exchange_name][symbol] = {
                         'bid': orderbook['bids'][0][0],
                         'ask': orderbook['asks'][0][0],
-                        'timestamp': orderbook.get('timestamp', int(time.time() * 1000))
+                        'timestamp': orderbook.get('timestamp', int(time.time() * 1000)),
+                        'orderbook': {
+                            'bids': orderbook['bids'][:self.min_order_book_depth],
+                            'asks': orderbook['asks'][:self.min_order_book_depth]
+                        }
                     }
-                    logger.debug(f"Price Update: {exchange_name} {symbol} | Bid: {self.price_cache[exchange_name][symbol]['bid']}, Ask: {self.price_cache[exchange_name][symbol]['ask']}")
+                    logger.debug(
+                        f"Price Update: {exchange_name} {symbol} | "
+                        f"Bid: {self.price_cache[exchange_name][symbol]['bid']}, "
+                        f"Ask: {self.price_cache[exchange_name][symbol]['ask']} | "
+                        f"Depth: {len(orderbook['bids'][:self.min_order_book_depth])}x{len(orderbook['asks'][:self.min_order_book_depth])}"
+                    )
                     reconnect_attempts = 0
                 else:
                     logger.warning(f"[{exchange_name}] Received invalid order book for {symbol}")
@@ -114,7 +143,33 @@ class CrossExchange(Engine):
                             logger.debug("Skipping low-profit opportunity")
                             continue
 
-                        logger.info(f"Cross-Exchange Opportunity: {opp.trading_pair} | Profit: {opp.profit_percentage:.3f}%")
+                        # Enhanced logging with detailed metrics
+                        logger.info(
+                            f"Cross-Exchange Opportunity Detected:\n"
+                            f"  Pair: {opp.trading_pair}\n"
+                            f"  Buy: {opp.buy_exchange} @ {opp.buy_price:.8f}\n"
+                            f"  Sell: {opp.sell_exchange} @ {opp.sell_price:.8f}\n"
+                            f"  Volume: {opp.volume:.4f}\n"
+                            f"  Profit: {opp.profit_percentage:.3f}% (${opp.profit_usd:.2f})\n"
+                            f"  Market Impact: Buy {opp.buy_impact:.3f}% | Sell {opp.sell_impact:.3f}%\n"
+                            f"  Execution Delay Impact: {(1 - float(self.execution_delay_factor ** 2)) * 100:.3f}%\n"
+                            f"  Transfer Cost: ${opp.estimated_transfer_cost:.2f}"
+                        )
+                        
+                        # Log performance metrics
+                        self.engine.log_metrics({
+                            'opportunity_type': 'cross_exchange',
+                            'trading_pair': opp.trading_pair,
+                            'profit_percentage': float(opp.profit_percentage),
+                            'profit_usd': float(opp.profit_usd),
+                            'volume': float(opp.volume),
+                            'buy_impact': float(opp.buy_impact),
+                            'sell_impact': float(opp.sell_impact),
+                            'execution_delay_impact': float(1 - self.execution_delay_factor ** 2),
+                            'transfer_cost': float(opp.estimated_transfer_cost),
+                            'timestamp': datetime.utcnow().timestamp()
+                        })
+                        
                         await self.engine.save_opportunity(opp, 'ArbitrageOpportunity')
 
                 await asyncio.sleep(2)
@@ -140,13 +195,65 @@ class CrossExchange(Engine):
             return self._find_arbitrage_opportunities(prices)
         return []
 
+    def _get_exchange_fee_multiplier(self, exchange_name):
+        """Get the fee multiplier for a specific exchange based on tier."""
+        fee_rate = self.exchange_fees.get(exchange_name.lower(), self.exchange_fees['default'])
+        return Decimal('1') - Decimal(str(fee_rate))
+
+    def _validate_price_data(self, price_data: Dict, exchange_name: str, symbol: str) -> tuple:
+        """Validate price data freshness and depth."""
+        if not price_data or not price_data.get('bid') or not price_data.get('ask'):
+            return False, "Missing price data"
+            
+        # Check data freshness
+        timestamp = price_data.get('timestamp', 0)
+        current_time = int(time.time() * 1000)  # current time in milliseconds
+        if current_time - timestamp > self.max_data_age_ms:
+            return False, f"Stale price data for {exchange_name} {symbol}"
+            
+        return True, None
+
+    def _calculate_market_impact(self, price_data: Dict, trade_amount: Decimal) -> Decimal:
+        """Calculate potential market impact of a trade."""
+        if not price_data.get('orderbook'):
+            return Decimal('0')
+            
+        orderbook = price_data['orderbook']
+        side_orders = orderbook['asks'] if trade_amount > 0 else orderbook['bids']
+        
+        cumulative_volume = Decimal('0')
+        weighted_price = Decimal('0')
+        base_price = Decimal(str(side_orders[0][0]))
+        
+        for price, volume in side_orders[:self.min_order_book_depth]:
+            price, volume = Decimal(str(price)), Decimal(str(volume))
+            if cumulative_volume + volume >= abs(trade_amount):
+                remaining = abs(trade_amount) - cumulative_volume
+                weighted_price += price * remaining
+                break
+            weighted_price += price * volume
+            cumulative_volume += volume
+            
+        avg_price = weighted_price / abs(trade_amount)
+        impact = abs((avg_price - base_price) / base_price * Decimal('100'))
+        return impact
+
     def _find_arbitrage_opportunities(self, price_data: List[Dict]) -> List[Opportunity]:
-        """Analyze price data to find arbitrage opportunities. Includes simple fee estimate."""
+        """Analyze price data to find arbitrage opportunities with enhanced validation and precision."""
         opportunities: List[Opportunity] = []
         if len(price_data) < 2:
             return opportunities
 
-        valid_prices = [p for p in price_data if p and p.get('bid') and p.get('ask')]
+        # Validate price data freshness and quality
+        valid_prices = []
+        for price in price_data:
+            if price and price.get('bid') and price.get('ask'):
+                valid, error_msg = self._validate_price_data(price, price['exchange'], price['symbol'])
+                if valid:
+                    valid_prices.append(price)
+                else:
+                    logger.debug(error_msg)
+
         if len(valid_prices) < 2:
             return opportunities
 
@@ -165,17 +272,45 @@ class CrossExchange(Engine):
         if sell_price <= buy_price:
             return opportunities
 
-        # Basic fee estimate (taker fees) - can be replaced by real per-exchange fee lookup
-        estimated_fee_pct = Decimal('0.002')  # 0.2% per side default
-        trade_amount = Decimal(str(1000))  # simulate $1000 trade (configurable)
+        # Dynamic fee calculation based on exchange tiers
+        buy_fee_multiplier = self._get_exchange_fee_multiplier(best_buy['exchange'])
+        sell_fee_multiplier = self._get_exchange_fee_multiplier(best_sell['exchange'])
+        
+        trade_amount = Decimal(str(1000))  # simulate $1000 trade
         quantity = trade_amount / buy_price
-        gross_profit = quantity * (sell_price - buy_price)
-        fees = trade_amount * estimated_fee_pct * 2  # buy + sell
-        net_profit = gross_profit - fees
 
+        # Calculate market impact
+        buy_impact = self._calculate_market_impact(best_buy, trade_amount)
+        sell_impact = self._calculate_market_impact(best_sell, -quantity)
+        
+        if max(buy_impact, sell_impact) > self.market_impact_threshold:
+            logger.debug(f"High market impact detected: buy={buy_impact}%, sell={sell_impact}%")
+            return opportunities
+
+        # Calculate profit with all costs considered
+        gross_profit = quantity * (sell_price - buy_price)
+        amount_after_fees = trade_amount * buy_fee_multiplier * sell_fee_multiplier
+        
+        # Apply execution delay factor
+        amount_with_delay = amount_after_fees * (self.execution_delay_factor ** 2)  # Two trades
+        
+        # Consider transfer costs for cross-exchange
+        final_amount = amount_with_delay - self.estimated_transfer_cost
+        net_profit = final_amount - trade_amount
         profit_percentage = (net_profit / trade_amount) * 100
 
         if profit_percentage >= Decimal(str(self.engine.min_profit_threshold)):
+            # Pre-execution validation
+            if trade_amount < self.min_volume_threshold:
+                logger.debug(f"Volume too low: {trade_amount} USDT")
+                return opportunities
+
+            # Check balance
+            buy_balance = self.engine.account_balances.get(best_buy['exchange'], {}).get('USDT', 0)
+            if Decimal(str(buy_balance)) < trade_amount:
+                logger.debug(f"Insufficient balance ({buy_balance} USDT) in {best_buy['exchange']}")
+                return opportunities
+
             opp = Opportunity(
                 trading_pair=best_buy['symbol'],
                 buy_exchange=best_buy['exchange'],
@@ -185,7 +320,12 @@ class CrossExchange(Engine):
                 profit_percentage=float(profit_percentage),
                 profit_usd=float(net_profit),
                 volume=float(quantity),
-                detected_at=datetime.utcnow().isoformat()
+                detected_at=datetime.utcnow().isoformat(),
+                execution_delay_impact=float(self.execution_delay_factor ** 2),
+                estimated_transfer_cost=float(self.estimated_transfer_cost),
+                market_impact_considered=True,
+                buy_impact=float(buy_impact),
+                sell_impact=float(sell_impact)
             )
             opportunities.append(opp)
         return opportunities

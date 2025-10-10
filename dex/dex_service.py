@@ -323,7 +323,7 @@ class MultiChainDEXService:
             self.manager = ArbitrageManager(self.config)
             
             if not await self.manager.initialize():
-                logger.error("Failed to initialize arbitrage manager")
+                logger.error("Error initializing arbitrage manager")
                 return False
             
             self.is_initialized = True

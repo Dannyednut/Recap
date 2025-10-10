@@ -3,7 +3,7 @@ import logging
 from decimal import Decimal
 from typing import Dict, List, Any, Optional
 
-from .protocols.protocol_manager import ProtocolManager
+from ..protocols.protocol_manager import ProtocolManager
 
 logger = logging.getLogger(__name__)
 

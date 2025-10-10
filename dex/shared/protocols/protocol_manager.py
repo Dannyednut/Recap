@@ -23,14 +23,14 @@ class ProtocolManager:
                 "uniswap_v2": {"type": "uniswap_v2"},
                 "uniswap_v3": {"type": "uniswap_v3"},
                 "sushiswap_v2": {"type": "uniswap_v2"},
-                "curve": {"type": "curve"}
+                # "curve": {"type": "curve"}
                 # optional: add balancer, dodo later
             },
             "protocol_priorities": {
                 "uniswap_v2": 1,
                 "uniswap_v3": 2,
                 "sushiswap_v2": 3,
-                "curve": 4
+                # "curve": 4
             }
         },
         "bsc": {
@@ -38,27 +38,27 @@ class ProtocolManager:
                 "pancakeswap_v2": {"type": "uniswap_v2"},
                 "pancakeswap_v3": {"type": "uniswap_v3"},
                 "biswap": {"type": "uniswap_v2"},
-                "curve": {"type": "curve"}
+                # "curve": {"type": "curve"}
             },
             "protocol_priorities": {
                 "pancakeswap_v2": 1,
                 "pancakeswap_v3": 2,
                 "biswap": 3,
-                "curve": 4
+                # "curve": 4
             }
         },
         "polygon": {
             "dexes": {
                 "quickswap_v2": {"type": "uniswap_v2"},
-                "quickswap_v3": {"type": "uniswap_v3"},
+                # "quickswap_v3": {"type": "uniswap_v3"},
                 "sushiswap_v2": {"type": "uniswap_v2"},
-                "curve": {"type": "curve"}
+                # "curve": {"type": "curve"}
             },
             "protocol_priorities": {
                 "quickswap_v2": 1,
                 "quickswap_v3": 2,
                 "sushiswap_v2": 3,
-                "curve": 4
+                # "curve": 4
             }
         }
     }

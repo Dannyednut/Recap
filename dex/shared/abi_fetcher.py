@@ -28,7 +28,8 @@ class ABIFetcher:
         },
         'polygon': {
             'mainnet': 137,
-            'mumbai': 80001
+            'mumbai': 80001,
+            'amoy': 80002
         }
     }
     
@@ -172,6 +173,60 @@ class ABIFetcher:
             logger.error(f"Error fetching from {chain} explorer: {e}")
             return None
     
+    async def fetch_random(self, chainId: int, address: str) -> Optional[Dict[str, Any]]:
+        """Fetch ABI from blockchain explorer API"""
+        try:
+            # if chain not in self.EXPLORERS:
+            #     logger.error(f"Unsupported chain: {chain}")
+            #     return None
+            
+            # if network not in self.EXPLORERS[chain]:
+            #     logger.error(f"Unsupported network {network} for chain {chain}")
+            #     return None
+            
+            base_url = self.EXPLORER
+            api_key = self.API_KEY
+            chain_id = chainId
+            params = {
+                'chainid': chain_id,
+                'module': 'contract',
+                'action': 'getabi',
+                'address': address,
+                'apikey': api_key
+            }
+            
+            if not self.session:
+                self.session = aiohttp.ClientSession()
+            
+            async with self.session.get(base_url, params=params) as response:
+                if response.status != 200:
+                    logger.error(f"HTTP {response.status} fetching ABI for {address}")
+                    return None
+                
+                data = await response.json()
+                
+                if data.get('status') != '1':
+                    logger.error(f"API error fetching ABI: {data.get('message', 'Unknown error')}")
+                    return None
+                
+                abi_json = data.get('result')
+                if not abi_json:
+                    logger.error(f"No ABI found for {address}")
+                    return None
+                
+                # Parse ABI JSON
+                try:
+                    abi = json.loads(abi_json)
+                    logger.info(f"Successfully fetched ABI for {chainId}:{address}")
+                    return abi
+                except json.JSONDecodeError as e:
+                    logger.error(f"Invalid ABI JSON for {address}: {e}")
+                    return None
+                
+        except Exception as e:
+            logger.error(f"Error fetching from {chainId} explorer: {e}")
+            return None
+
     async def fetch_contract_info(self, 
                                  chain: str, 
                                  network: str, 
@@ -280,9 +335,22 @@ async def fetch_contract_abi(chain: str, network: str, address: str) -> Optional
     async with ABIFetcher() as fetcher:
         return await fetcher.fetch_abi(chain, network, address)
 
+async def fetch_abi_with_chainId(chainId: int, address: str) -> Optional[Dict[str, Any]]:
+    """Convenience function to fetch contract ABI"""
+    async with ABIFetcher() as fetcher:
+        return await fetcher.fetch_random(chainId, address)
+
 def get_contract_abi(contract_type: str) -> Optional[List[Dict[str, Any]]]:
     """Get ABI for a specific contract type from fallbacks"""
-    return FALLBACK_ABIS.get(contract_type)
+    try:
+        abi = None
+        with open(f"abis/{contract_type}.json", "r") as f:
+            abi = json.load(f)
+        if abi:
+            return abi
+        return FALLBACK_ABIS.get(contract_type)
+    except Exception:
+        return FALLBACK_ABIS.get(contract_type)
 
 async def get_contract_abi_with_fallback(chain: str, network: str, address: str, contract_type: str) -> Optional[List[Dict[str, Any]]]:
     """
@@ -450,6 +518,13 @@ FALLBACK_ABIS = {
             "inputs": [],
             "name": "token1",
             "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+            "stateMutability": "view",
+            "type": "function"
+        },
+        {
+            "inputs": [],
+            "name": "fee",
+            "outputs": [{"internalType": "uint24", "name": "", "type": "uint24"}],
             "stateMutability": "view",
             "type": "function"
         }

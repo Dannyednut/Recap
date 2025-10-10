@@ -4,7 +4,7 @@ import time
 from decimal import Decimal
 from typing import Dict, Any, Optional, Union
 from web3 import Web3, AsyncWeb3
-from web3.exceptions import Web3Exception
+from web3.middleware.geth_poa import async_geth_poa_middleware
 from eth_account import Account
 from eth_utils import to_wei, from_wei
 import sys
@@ -14,7 +14,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'shared'))
 from ..shared.base_engine import BaseEngine
 from ..shared.models.arbitrage_models import ExecutionResult
-from ..shared.erc20_helper import ERC20Helper
+from ..shared.helpers.erc20_helper import ERC20Helper
 
 from .config import PolygonConfig
 
@@ -36,6 +36,7 @@ class PolygonEngine(BaseEngine):
         try:
             # Initialize Web3 connection
             self.w3 = AsyncWeb3(AsyncWeb3.AsyncHTTPProvider(self.config.RPC_URL))
+            self.w3.middleware_onion.inject(async_geth_poa_middleware, layer=0)
             
             # Check connection
             if not await self.w3.is_connected():

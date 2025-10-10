@@ -16,8 +16,8 @@ class ChainFactory:
     SUPPORTED_CHAINS = {
         "ethereum": "dex.ethereum_service",
         "bsc": "dex.bsc_service",
-        "polygon": "dex.polygon_service",
-        "solana": "dex.solana_service",
+        # "polygon": "dex.polygon_service",
+        # "solana": "dex.solana_service",
         # Add more chains as needed
     }
     
@@ -60,7 +60,7 @@ class ChainFactory:
                 engine_class_name = f"{chain_id.capitalize()}Engine"
             
             engine_class = getattr(module, engine_class_name)
-            
+
             # Create config object
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
@@ -83,172 +83,90 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_arbitrage_strategy(cls, chain_id: str, strategy_type: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[BaseArbitrageStrategy]:
-        """Create a chain-specific arbitrage strategy"""
+    def create_arbitrage_strategy(cls, chain_id: str, strategy_type: str, engine: BaseEngine, config: Dict[str, Any], protocol_manager: Any = None, token_discovery: Any = None, contract_executor: Any = None) -> Optional[BaseArbitrageStrategy]:
+        """Create a shared arbitrage strategy (now in shared/strategies)"""
         try:
-            if chain_id not in cls.SUPPORTED_CHAINS:
-                logger.error(f"Unsupported chain: {chain_id}")
-                return None
-            
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            
-            # Map strategy types to module names
-            if strategy_type == "cross":
-                module_name = "cross_arbitrage"
-            elif strategy_type == "triangular":
-                module_name = "triangular_arbitrage"
-            elif strategy_type == "mempool_backrun":
-                module_name = "mempool_monitor"
-            else:
-                module_name = f"{strategy_type}_arbitrage"
-            
-            module = importlib.import_module(f"{module_path}.{module_name}")
-            
-            # Get the strategy class
-            if strategy_type == "mempool_backrun":
-                strategy_class_name = "MempoolMonitor"
-            else:
-                strategy_class_name = f"{chain_id.capitalize()}{strategy_type.capitalize()}Arbitrage"
-            
-            strategy_class = getattr(module, strategy_class_name)
-            
             # Create config object
+            module_path = cls.SUPPORTED_CHAINS[chain_id]
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
             
             # Check if config class needs instantiation or is static
             try:
-                # Try to instantiate with config parameters
                 chain_config = config_class(**config)
             except TypeError:
-                # If it fails, use the class directly (static config)
                 chain_config = config_class
             
-            # Create and return strategy instance
-            strategy = strategy_class(engine, chain_config)
-            return strategy
+            # Import shared strategy classes
+            if strategy_type == "cross":
+                from dex.shared.strategies.cross_arbitrage import CrossArbitrageEngine
+                return CrossArbitrageEngine(engine, chain_config, protocol_manager, token_discovery, contract_executor)
+            elif strategy_type == "triangular":
+                from dex.shared.strategies.triangular_arbitrage import TriangularArbitrageEngine
+                return TriangularArbitrageEngine(engine, chain_config, protocol_manager, token_discovery, contract_executor)
+            elif strategy_type == "mempool_backrun":
+                from dex.shared.strategies.mempool_monitor import MempoolMonitor
+                return MempoolMonitor(engine, chain_config, protocol_manager, contract_executor)
+            else:
+                logger.error(f"Unknown strategy type: {strategy_type}")
+                return None
             
         except Exception as e:
             logger.error(f"Error creating {strategy_type} strategy for chain {chain_id}: {e}")
             return None
     
     @classmethod
-    def create_mempool_monitor(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific mempool monitor"""
+    def create_mempool_monitor(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any], protocol_manager: Any = None, contract_executor: Any = None) -> Optional[Any]:
+        """Create a shared mempool monitor (now in shared/strategies)"""
         try:
-            if chain_id not in cls.SUPPORTED_CHAINS:
-                logger.error(f"Unsupported chain: {chain_id}")
-                return None
-            
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            module = importlib.import_module(f"{module_path}.mempool_monitor")
-            
-            # Get the monitor class - use correct naming convention
-            monitor_class_name = "MempoolMonitor"
-            monitor_class = getattr(module, monitor_class_name)
+            # Import the shared mempool monitor
+            from dex.shared.strategies.mempool_monitor import MempoolMonitor
             
             # Create config object
+            module_path = cls.SUPPORTED_CHAINS[chain_id]
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
             
             # Check if config class needs instantiation or is static
             try:
-                # Try to instantiate with config parameters
                 chain_config = config_class(**config)
             except TypeError:
-                # If it fails, use the class directly (static config)
                 chain_config = config_class
             
-            # Create and return monitor instance
-            monitor = monitor_class(engine, chain_config)
+            # Create and return shared mempool monitor instance
+            monitor = MempoolMonitor(engine, chain_config, protocol_manager, contract_executor)
             return monitor
             
         except Exception as e:
             logger.error(f"Error creating mempool monitor for chain {chain_id}: {e}")
             return None
     
-    @classmethod
-    def create_flashloan_engine(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific flash loan engine"""
-        try:
-            if chain_id not in cls.SUPPORTED_CHAINS:
-                logger.error(f"Unsupported chain: {chain_id}")
-                return None
-            
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            module = importlib.import_module(f"{module_path}.flashloan_engine")
-            
-            # Get the flashloan engine class - use correct naming convention
-            flashloan_class_name = "FlashLoanEngine"
-            flashloan_class = getattr(module, flashloan_class_name)
-            
-            # Create config object
-            config_module = importlib.import_module(f"{module_path}.config")
-            config_class_name = cls._get_config_class_name(chain_id)
-            config_class = getattr(config_module, config_class_name)
-            
-            # Check if config class needs instantiation or is static
-            try:
-                # Try to instantiate with config parameters
-                chain_config = config_class(**config)
-            except TypeError:
-                # If it fails, use the class directly (static config)
-                chain_config = config_class
-            
-            # Create and return flashloan engine instance
-            flashloan_engine = flashloan_class(engine, chain_config)
-            return flashloan_engine
-            
-        except Exception as e:
-            logger.error(f"Error creating flashloan engine for chain {chain_id}: {e}")
-            return None
+    # REMOVED: Flash loan engines are deprecated in the new architecture
+    # Flash loan functionality is now handled by ContractExecutor internally
     
     @classmethod
     def create_contract_executor(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific contract executor"""
+        """Create a shared contract executor (now in shared/executors)"""
         try:
-            if chain_id not in cls.SUPPORTED_CHAINS:
-                logger.error(f"Unsupported chain: {chain_id}")
-                return None
-            
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            module = importlib.import_module(f"{module_path}.contract_executor")
-            
-            # Get the executor class - use correct naming convention
-            if chain_id == "ethereum":
-                executor_class_name = "ContractExecutor"
-            elif chain_id == "bsc":
-                executor_class_name = "BSCContractExecutor"
-            elif chain_id == "polygon":
-                executor_class_name = "PolygonContractExecutor"
-            elif chain_id == "solana":
-                executor_class_name = "SolanaContractExecutor"
-            else:
-                executor_class_name = f"{chain_id.capitalize()}ContractExecutor"
-            
-            executor_class = getattr(module, executor_class_name)
+            # Import the shared contract executor
+            from dex.shared.executors.contract_executor import ContractExecutor
             
             # Create config object
+            module_path = cls.SUPPORTED_CHAINS[chain_id]
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
             
             # Check if config class needs instantiation or is static
             try:
-                # Try to instantiate with config parameters
                 chain_config = config_class(**config)
             except TypeError:
-                # If it fails, use the class directly (static config)
                 chain_config = config_class
             
-            # Create and return contract executor instance
-            executor = executor_class(engine, chain_config)
+            # Create and return shared contract executor instance
+            executor = ContractExecutor(engine, chain_config)
             return executor
             
         except Exception as e:
@@ -256,36 +174,27 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_token_discovery(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific token discovery service"""
+    def create_token_discovery(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any], adapters: Dict[str, Any] = None) -> Optional[Any]:
+        """Create a shared EVM token discovery service (now in shared/)"""
         try:
-            if chain_id not in cls.SUPPORTED_CHAINS:
-                logger.error(f"Unsupported chain: {chain_id}")
-                return None
-            
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            module = importlib.import_module(f"{module_path}.token_discovery")
-            
-            # Get the token discovery class
-            discovery_class_name = f"{chain_id.capitalize()}TokenDiscoveryService"
-            discovery_class = getattr(module, discovery_class_name)
+            # Import the shared token discovery service
+            from dex.shared.token_discovery import EVMTokenDiscoveryService
             
             # Create config object
+            module_path = cls.SUPPORTED_CHAINS[chain_id]
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
             
             # Check if config class needs instantiation or is static
             try:
-                # Try to instantiate with config parameters
                 chain_config = config_class(**config)
             except TypeError:
-                # If it fails, use the class directly (static config)
                 chain_config = config_class
             
-            # Create and return token discovery instance
-            discovery = discovery_class(engine, chain_config)
+            # Create and return shared token discovery instance
+            adapters = adapters or {}
+            discovery = EVMTokenDiscoveryService(engine, chain_config, adapters)
             return discovery
             
         except Exception as e:
@@ -293,38 +202,123 @@ class ChainFactory:
             return None
     
     @classmethod
-    def create_arbitrage_pipeline(cls, chain_id: str, engine: BaseEngine, config: Dict[str, Any]) -> Optional[Any]:
-        """Create a chain-specific arbitrage pipeline"""
+    def create_arbitrage_pipeline(
+        cls, 
+        chain_id: str,
+        engine,
+        config,
+        protocol_manager,
+        contract_executor,
+        token_discovery,
+        cross_arbitrage,
+        triangular_arbitrage,
+        mempool_monitor
+    ) -> Optional[Any]:
+        """Create a chain-specific arbitrage pipeline with all required components"""
         try:
             if chain_id not in cls.SUPPORTED_CHAINS:
                 logger.error(f"Unsupported chain: {chain_id}")
                 return None
             
-            # Import the chain-specific module
-            module_path = cls.SUPPORTED_CHAINS[chain_id]
-            module = importlib.import_module(f"{module_path}.arbitrage_pipeline")
-            
-            # Get the pipeline class
-            pipeline_class_name = f"{chain_id.capitalize()}ArbitragePipeline"
-            pipeline_class = getattr(module, pipeline_class_name)
-            
             # Create config object
+            module_path = cls.SUPPORTED_CHAINS[chain_id]
             config_module = importlib.import_module(f"{module_path}.config")
             config_class_name = cls._get_config_class_name(chain_id)
             config_class = getattr(config_module, config_class_name)
-            
+
             # Check if config class needs instantiation or is static
             try:
-                # Try to instantiate with config parameters
                 chain_config = config_class(**config)
             except TypeError:
-                # If it fails, use the class directly (static config)
                 chain_config = config_class
+
+            # Import the pipeline module
+            module = importlib.import_module(f"{module_path}.arbitrage_pipeline")
+            pipeline_class_name = f"{chain_id.capitalize()}ArbitragePipeline"
+            # Get the engine class
+            if chain_id == "bsc":
+                pipeline_class_name = "BSCArbitragePipeline"
+            elif chain_id == "ethereum":
+                pipeline_class_name = "EthereumArbitragePipeline"
+            elif chain_id == "polygon":
+                pipeline_class_name = "PolygonArbitragePipeline"
+            elif chain_id == "solana":
+                pipeline_class_name = "SolanaArbitragePipeline"
+            else:
+                pipeline_class_name = f"{chain_id.capitalize()}ArbitragePipeline"
+                
+            pipeline_class = getattr(module, pipeline_class_name)
             
-            # Create and return pipeline instance
-            pipeline = pipeline_class(chain_config, engine)
+            # Create pipeline with all components
+            pipeline = pipeline_class(
+                engine=engine,
+                config=chain_config,
+                protocol_manager=protocol_manager,
+                contract_executor=contract_executor,
+                token_discovery=token_discovery,
+                cross_arbitrage=cross_arbitrage,
+                triangular_arbitrage=triangular_arbitrage,
+                mempool_monitor=mempool_monitor
+            )
+            
+            logger.info(f"Created {chain_id} arbitrage pipeline with all components")
             return pipeline
             
         except Exception as e:
             logger.error(f"Error creating arbitrage pipeline for chain {chain_id}: {e}")
+            return None
+    
+    @classmethod
+    def _create_protocol_manager(cls, chain_id: str, engine: Any, config: Any) -> Optional[Any]:
+        try:
+            from dex.shared.protocols.protocol_manager import ProtocolManager
+            return ProtocolManager(engine, chain_id)
+        except ImportError:
+            logger.warning(f"No protocol manager found for {chain_id}")
+            return None
+        
+    
+    @classmethod
+    def _create_token_discovery_for_pipeline(cls, chain_id: str, engine: Any, config: Any, protocol_manager: Any) -> Optional[Any]:
+        """Create token discovery service for pipeline"""
+        try:
+            # Use shared EVMTokenDiscoveryService with protocol manager adapters
+            from dex.shared.token_discovery import EVMTokenDiscoveryService
+            adapters = protocol_manager.adapters if protocol_manager else {}
+            return EVMTokenDiscoveryService(engine, config, adapters)
+        except Exception as e:
+            logger.error(f"Error creating token discovery for {chain_id}: {e}")
+            return None
+    
+    @classmethod
+    def _create_cross_arbitrage_engine(cls, chain_id: str, engine: Any, config: Any, protocol_manager: Any, token_discovery: Any, contract_executor: Any) -> Optional[Any]:
+        """Create cross arbitrage engine for pipeline"""
+        try:
+            # Use shared CrossArbitrageEngine
+            from dex.shared.strategies.cross_arbitrage import CrossArbitrageEngine
+            return CrossArbitrageEngine(engine, config, protocol_manager, token_discovery, contract_executor)
+        except Exception as e:
+            logger.error(f"Error creating cross arbitrage engine for {chain_id}: {e}")
+            return None
+    
+    @classmethod
+    def _create_triangular_arbitrage_engine(cls, chain_id: str, engine: Any, config: Any, protocol_manager: Any, token_discovery: Any, contract_executor: Any) -> Optional[Any]:
+        """Create triangular arbitrage engine for pipeline"""
+        try:
+            # Use shared TriangularArbitrageEngine
+            from dex.shared.strategies.triangular_arbitrage import TriangularArbitrageEngine
+            return TriangularArbitrageEngine(engine, config, protocol_manager, token_discovery, contract_executor)
+        except Exception as e:
+            logger.error(f"Error creating triangular arbitrage engine for {chain_id}: {e}")
+            return None
+    
+    @classmethod
+    def _create_mempool_monitor_for_pipeline(cls, chain_id: str, engine: Any, config: Any, protocol_manager: Any, contract_executor: Any) -> Optional[Any]:
+        """Create mempool monitor for pipeline"""
+        try:
+            # Use shared MempoolMonitor
+            from dex.shared.strategies.mempool_monitor import MempoolMonitor
+            return MempoolMonitor(engine, config, protocol_manager, contract_executor)
+        except Exception as e:
+            logger.error(f"Error creating mempool monitor for {chain_id}: {e}")
             return None

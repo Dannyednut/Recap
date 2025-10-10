@@ -59,7 +59,7 @@ class UniswapTickMath:
         return (x & -x).bit_length() - 1
 
     @staticmethod
-    def next_initialized_tick_within_one_word(
+    async def next_initialized_tick_within_one_word(
         tick: int, 
         tick_spacing: int, 
         zero_for_one: bool, 
@@ -88,7 +88,7 @@ class UniswapTickMath:
             # For simplicity, we only check the current word and assume it contains the next tick
             # In Solidity, this loops up to 256 words, but we rely on the adapter for multi-word fetches.
             
-            word = tick_bitmap_func(word_pos)
+            word = await tick_bitmap_func(word_pos)
             
             # Build mask to zero out bits to the right of current bit within this word
             mask = (1 << (bit_pos + 1)) - 1
@@ -109,7 +109,7 @@ class UniswapTickMath:
             word_pos = compressed >> 8
             bit_pos = compressed % 256
             
-            word = tick_bitmap_func(word_pos)
+            word = await tick_bitmap_func(word_pos)
             
             # Mask out bits to the left of current bit
             mask = ~((1 << (bit_pos + 1)) - 1)

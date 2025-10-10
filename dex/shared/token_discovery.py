@@ -236,8 +236,6 @@ class EVMTokenDiscoveryService:
     # initialization
     # -------------------------
     async def initialize(self):
-        logger.info("Initializing discovery service")
-
         """
         Load cached data for tokens/pairs.
         Adapters must be registered before calling this.
@@ -248,16 +246,16 @@ class EVMTokenDiscoveryService:
     # -------------------------
     # adapters setup
     # -------------------------
-    def register_adapters_from_config(self, adapters: Dict[str, str]):
-        for dex_name, adapter_type in adapters.items():
-            if adapter_type == "uniswap_v2":
-                base = UniswapV2Adapter(self.w3, self.chain, dex_name)
-                wrapper = UniswapV2AdapterWrapper(base)
-            elif adapter_type == "uniswap_v3":
-                base = UniswapV3Adapter(self.w3, self.chain, dex_name)
-                wrapper = UniswapV3AdapterWrapper(base)
+    def register_adapters_from_config(self, adapters: Dict[str, DexAdapter]):
+        for dex_name, adapter in adapters.items():
+            if adapter.protocol_version == "v2":
+                # Reuse existing adapter instead of creating new instance
+                wrapper = UniswapV2AdapterWrapper(adapter)
+            elif adapter.protocol_version == "v3":
+                # Reuse existing adapter instead of creating new instance
+                wrapper = UniswapV3AdapterWrapper(adapter)
             else:
-                raise ValueError(f"Unsupported adapter type: {adapter_type}")
+                raise ValueError(f"Unsupported adapter type: {adapter.protocol_version}")
 
             self.register_adapter(wrapper)
 
@@ -324,7 +322,7 @@ class EVMTokenDiscoveryService:
                 with open(abi_path, "r") as f:
                     abi = json.load(f)
             except Exception:
-                abi = get_contract_abi_with_fallback("ethereum", "mainnet", addr, "erc20")
+                abi = await get_contract_abi_with_fallback(self.chain, self.config.NETWORK, addr, "erc20")
 
             try:
                 contract = self.w3.eth.contract(address=addr, abi=abi)

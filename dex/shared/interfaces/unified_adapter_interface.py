@@ -157,9 +157,9 @@ class UnifiedV2AdapterInterface(ABC):
         pass
     
     @abstractmethod
-    async def get_liquidity_info(self, token0: str, token1: str) -> Dict[str, Any]:
-        """Get comprehensive liquidity information for a token pair"""
-        pass
+    # async def get_liquidity_info(self, token0: str, token1: str) -> Dict[str, Any]:
+    #     """Get comprehensive liquidity information for a token pair"""
+    #     pass
     
     @abstractmethod
     async def get_price_impact(self, amount_in: Decimal, token_in: str, token_out: str) -> Decimal:

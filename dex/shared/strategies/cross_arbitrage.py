@@ -15,9 +15,9 @@ from dex.shared.models.arbitrage_models import ArbitrageOpportunity, DexPair, To
 
 from dex.shared.protocols.protocol_manager import ProtocolManager
 from dex.shared.token_discovery import EVMTokenDiscoveryService
-from dex.shared.swap_orchestrator import SwapOrchestrator
-from dex.shared.contract_executor import ContractExecutor
-from dex.shared.OptimalitySolver import calcBorrowAmountV2, calcBorrowAmountV3
+from dex.shared.executors.swap_orchestrator import SwapOrchestrator
+from dex.shared.executors.contract_executor import ContractExecutor
+from dex.shared.utils.optimality_solver import calcBorrowAmountV2, calcBorrowAmountV3
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +36,6 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
         self.config = config
         self.chain = getattr(config, "CHAIN_NAME", "ethereum")
 
-        # Real protocol adapters
-        self.uniswap_v2 = None
-        self.uniswap_v3 = None
-        self.sushiswap_v2 = None  # Uses same adapter as Uniswap V2 with different factory
         self.token_discovery  = token_discovery
         self.pm = protocol_manager
         self.contract_executor = contract_executor
@@ -52,6 +48,7 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
         
         # Running state
         self.running = False
+        self.is_initialized = False
         
         # Profit thresholds
         self.min_profit_threshold = Decimal("0.1")  # 0.1% minimum profit
@@ -60,6 +57,9 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
     async def initialize(self) -> None:
         """Initialize the cross-arbitrage engine"""
         try:
+            if self.is_initialized:
+                return self.is_initialized
+
             logger.info(f"Initializing {self.chain.title()} Cross-Arbitrage Engine...")
             # Ensure protocol manager is initialized
             if not self.pm.is_initialized:
@@ -67,16 +67,6 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
 
             # Populate adapters mapping
             self.adapters = self.pm.adapters
-            
-            # Initialize protocol adapters with standardized constructor
-            init_tasks = []
-            for name, adapter in self.adapters.items():
-                if getattr(adapter, "_initialized", False) is False:
-                    init_tasks.append(adapter.initialize())
-            if init_tasks:
-                await asyncio.gather(*init_tasks, return_exceptions=True)
-
-            logger.info(f"Initialized all {self.chain.title()} adapters")
             
             # Swap orchestrator for router-level execution
             self.swap_orchestrator = SwapOrchestrator(self.engine, self.chain, self.pm)
@@ -86,16 +76,16 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
                 dex: {} for dex, _ in self.adapters.items()
             }
             
-            self.initialized = True
+            self.is_initialized = True
             logger.info(f"{self.chain.title()} Cross-Arbitrage Engine initialized with real DEX integrations")
-            
+            return self.is_initialized
         except Exception as e:
             logger.error(f"Failed to initialize {self.chain.title()} Cross-Arbitrage Engine: {e}")
             raise
     
-    async def start_price_monitoring(self):
+    async def start_monitoring(self):
         """Start continuous price monitoring like CEX system"""
-        logger.info("Starting cross-DEX price monitoring...")
+        logger.info(f"[{self.chain.title()}] Starting cross-DEX price monitoring...")
         
         tasks = []
         
@@ -111,6 +101,7 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
     
     async def scan_opportunities(self, pairs = None) -> List[ArbitrageOpportunity]:
         """Scan for cross-DEX arbitrage opportunities (used by service)"""
+        logger.info(f"[{self.chain.title()}] Scanning cross-DEX opportunities...")
         opportunities = []
         monitoring_pairs = [(p.token_a.address, p.token_b.address) for p in pairs or self.token_discovery.get_active_pairs()]
         try:
@@ -349,9 +340,9 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
                 borrowToken = tokens[0]
                 profitToken = tokens[:-1]
                 if opportunity.buy_pair.protocol_version == 'v2':
-                    amountIn = calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 0)
+                    amountIn = await calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 0)
                 elif opportunity.buy_pair.protocol_version == 'v3':
-                    amountIn = calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 0)
+                    amountIn = await calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 0)
                 else:
                     amountIn = 0
                 

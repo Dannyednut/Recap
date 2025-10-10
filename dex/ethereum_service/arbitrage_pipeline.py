@@ -86,20 +86,38 @@ class EthereumArbitragePipeline:
         
     async def start(self):
         """Start the arbitrage pipeline"""
-        logger.info("Starting arbitrage pipeline...")
+        logger.info(f"Started {self.config.CHAIN_NAME} arbitrage pipeline")
+        # Start token discovery service
+        await self.token_discovery.start()
+        # Start internal monitor
+        self.triangular_monitor_task = asyncio.create_task(self.triangular_arbitrage.start_scanning())
+        # Pipeline uses polling approach - set monitoring flag and start polling
+        self.mempool_monitor.is_monitoring = True
+        self.mempool_pooling_task = asyncio.create_task(self.mempool_monitor._polling_monitoring())
         
         # Start opportunity processors
-        cross_processor = asyncio.create_task(self._process_cross_opportunities())
-        triangular_processor = asyncio.create_task(self._process_triangular_opportunities())
-        mempool_processor = asyncio.create_task(self._process_mempool_opportunities())
+        self.cross_processor_task = asyncio.create_task(self._process_cross_opportunities())
+        self.triangular_processor_task = asyncio.create_task(self._process_triangular_opportunities())
+        self.mempool_processor_task = asyncio.create_task(self._process_mempool_opportunities())
         
         # Start opportunity scanners
-        cross_scanner = asyncio.create_task(self._scan_cross_opportunities())
-        triangular_scanner = asyncio.create_task(self._scan_triangular_opportunities())
+        self.cross_scanner_task = asyncio.create_task(self._scan_cross_opportunities())
+        self.triangular_scanner_task = asyncio.create_task(self._scan_triangular_opportunities())
         
-        # Return all tasks
-        return [cross_processor, triangular_processor, mempool_processor, 
-                cross_scanner, triangular_scanner]
+        # Store tasks for later management
+        self.running_tasks = [
+            self.triangular_monitor_task, 
+            self.cross_processor_task, 
+            self.triangular_processor_task,
+            self.cross_scanner_task, 
+            self.triangular_scanner_task
+        ]
+
+        if getattr(self.config, "MEMPOOL_MONITOR_ENABLED", True):
+            self.running_tasks.extend([self.mempool_processor_task, self.mempool_pooling_task])
+        
+        # Don't await - let tasks run in background
+        logger.info(f"[SUCCESS] {self.config.CHAIN_NAME} arbitrage pipeline started with {len(self.running_tasks)} background tasks")
     
     def add_opportunity_callback(self, callback: Callable):
         """Add callback for when opportunities are found"""
@@ -114,7 +132,7 @@ class EthereumArbitragePipeline:
         while True:
             try:
                 # Get active pairs from token discovery
-                active_pairs = await self.token_discovery.get_active_pairs()
+                active_pairs = self.token_discovery.get_active_pairs()
                 
                 # Scan for opportunities
                 opportunities = await self.cross_arbitrage.scan_opportunities(active_pairs)

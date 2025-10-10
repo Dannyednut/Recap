@@ -10,6 +10,7 @@ from web3 import Web3
 from hexbytes import HexBytes
 
 from dex.shared.models.arbitrage_models import ArbitrageOpportunity
+from dex.shared.interfaces.base_engine import BaseArbitrageStrategy
 from dex.shared.executors.contract_executor import ContractExecutor
 from dex.shared.utils.optimality_solver import calcBorrowAmountV2, calcBorrowAmountV3
 
@@ -42,6 +43,7 @@ class MempoolMonitor:
         self.protocol_manager = protocol_manager
         self.contract_executor = contract_executor
         self.w3: Web3 = getattr(engine, "w3", None)
+        self.chain = getattr(self.config, "CHAIN_NAME", "ethereum")
 
         # router -> adapter
         self.router_map: Dict[str, Any] = {
@@ -64,7 +66,7 @@ class MempoolMonitor:
         # runtime controls
         self.websocket = None
         self.is_monitoring = False
-        self.ws_url = getattr(self.config, "ETH_WS_URL", None)
+        self.ws_url = getattr(self.config, "WSS_URL", None)
 
         # callbacks
         self.opportunity_callbacks: List[Callable] = []
@@ -89,12 +91,18 @@ class MempoolMonitor:
         # gas buffer multiplier
         self.gas_price_buffer = Decimal(getattr(self.config, "GAS_PRICE_BUFFER_MULT", 1.15))
 
+        self.is_initialized = False
+
     async def initialize(self):
+        if self.is_initialized:
+            return self.is_initialized
         if not getattr(self.config, "MEMPOOL_MONITOR_ENABLED", True):
             logger.info("Mempool monitoring disabled.")
             return
         await self._connect_websocket()
         asyncio.create_task(self._pool_cache_refresher())
+        self.is_initialized = True
+        return self.is_initialized
 
     async def start_monitoring(self):
         self.is_monitoring = True
@@ -102,7 +110,10 @@ class MempoolMonitor:
         for _ in range(self.worker_count):
             t = asyncio.create_task(self._analyzer_worker())
             self.workers.append(t)
-        await self._monitor_pending_transactions()
+        
+        # Start monitoring task in background
+        self.monitoring_task = asyncio.create_task(self._monitor_pending_transactions())
+        logger.info(f"Mempool monitor started with {len(self.workers)} analyzer workers")
 
     async def stop_monitoring(self):
         self.is_monitoring = False
@@ -115,13 +126,30 @@ class MempoolMonitor:
     def add_opportunity_callback(self, callback: Callable):
         self.opportunity_callbacks.append(callback)
 
+    async def start_polling(self):
+        self.is_monitoring = True
+        logger.info("Starting mempool backrun scanning...")
+        for _ in range(self.worker_count):
+            t = asyncio.create_task(self._analyzer_worker())
+            self.workers.append(t)
+        
+        # Start monitoring task in background
+        self.monitoring_task = asyncio.create_task(self._polling_monitoring())
+        logger.info(f"Mempool monitor started with {len(self.workers)} analyzer workers")
+    
+    async def stop_polling(self):
+        self.is_monitoring = False
+        
+        for w in self.workers:
+            w.cancel()
+        logger.info("Mempool polling stopped.")
     # -------------------------
     # WebSocket / polling
     # -------------------------
     async def _connect_websocket(self):
         import websockets
         if not self.ws_url:
-            logger.error("ETH_WS_URL missing in config")
+            logger.error("WSS_URL missing in config")
             return
         self.websocket = await websockets.connect(self.ws_url)
         logger.info(f"Connected to WebSocket: {self.ws_url}")
@@ -160,11 +188,13 @@ class MempoolMonitor:
 
     async def _polling_monitoring(self):
         while self.is_monitoring:
+            logger.info(f"[{self.chain.title()}] Polling for pending transactions...")
             try:
                 if self.w3:
-                    latest_block = self.w3.eth.get_block("pending", full_transactions=True)
+                    latest_block = await self.w3.eth.get_block("pending", full_transactions=True)
                     for tx in latest_block.transactions[-50:]:
                         try:
+                            # logger.info("Found pending tx: %s", tx.hash.hex())
                             self.queue.put_nowait(tx.hash.hex())
                         except asyncio.QueueFull:
                             break
@@ -386,7 +416,7 @@ class MempoolMonitor:
         opportunity = ArbitrageOpportunity(
             opportunity_id=f"{tx.hash.hex()}_{int(time.time())}",
             strategy_type="mempool_backrun",
-            chain=getattr(self.config, "CHAIN_NAME", "ethereum"),
+            chain=self.chain,
             profit_percentage=Decimal("0"),
             profit_amount_usd=Decimal("0"),
             gas_cost_usd=Decimal("0"),
@@ -559,7 +589,7 @@ class MempoolMonitor:
     async def _pool_cache_refresher(self):
         while True:
             try:
-                tasks = []
+                # tasks = []
                 for adapter in self.protocol_manager.adapters.values():
                     tracked = getattr(adapter, "pool_cache", None)
                     if not tracked:
@@ -567,9 +597,9 @@ class MempoolMonitor:
                     for (token_in, token_out, fee) in tracked:
                         pool = await maybe_await(adapter.get_pool(token_in, token_out, fee))
                         if pool:
-                            tasks.append(self._get_cached_pool_state(adapter, pool, token_in, token_out, fee))
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                            asyncio.create_task(self._get_cached_pool_state(adapter, pool, token_in, token_out, fee))
+                # if tasks:
+                #     await asyncio.gather(*tasks, return_exceptions=True)
             except Exception as e:
                 logger.debug("Pool refresher error: %s", e)
             await asyncio.sleep(self.pool_cache_ttl)
@@ -585,9 +615,9 @@ class MempoolMonitor:
             borrowToken = tokens[0]
             profitToken = tokens[:-1]
             if opportunity.buy_pair.protocol_version == 'v2':
-                amountIn = calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 1)
+                amountIn = await calcBorrowAmountV2(pools, borrowToken, profitToken, self.adapters.get('uniswap_v2'), 1)
             elif opportunity.buy_pair.protocol_version == 'v3':
-                amountIn = calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 1)
+                amountIn = await calcBorrowAmountV3(pools, borrowToken, profitToken, self.adapters.get('uniswap_v3'), 1)
             else:
                 amountIn = 0
             

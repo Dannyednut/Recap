@@ -1,3 +1,5 @@
 *.env
+arbitrage.log
+*.log
 _pycache_
 __pycache__

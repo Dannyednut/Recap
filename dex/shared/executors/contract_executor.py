@@ -26,6 +26,7 @@ class ContractExecutor:
         self.account = engine.account
         self.wallet_address = engine.wallet_address
         self.chain = getattr(config, "CHAIN_NAME", "ethereum")
+        self.chain_id = getattr(config, "CHAIN_ID", 1)
 
         # Network info
         self.chain_addresses = get_chain_addresses(self.chain)
@@ -38,30 +39,39 @@ class ContractExecutor:
 
         # MEV protection
         self.mev_protection = UniversalMEVProtection(
-            chain_id=self.chain,
+            chain_id=self.chain_id,
             w3=self.w3,
             private_key=config.PRIVATE_KEY,
         )
 
+        self.is_initialized = False
+        
     async def initialize(self):
         """Initialize the contract executor and attach ABI"""
         logger.info("Initializing ArbExec contract executor...")
 
         # Try to find contract deployment
-        self.arbexec_contract = await self.deployer.get_contract("ArbExec")
+        try:
+            contract_name = f"{self.chain.title()}_ArbExec"
+            if contract_name in self.deployer.deployed_contracts:
+                self.arbexec_contract = await self.deployer.get_contract(contract_name)
+            else:
+                logger.warning("ArbExec not available. You may need to deploy it first.")
 
-        if not self.arbexec_contract:
-            logger.warning("ArbExec contract not deployed. You may need to deploy it first.")
-        else:
-            constructor_args = [
-                self.chain_addresses.get("tokens", {}).values()[0],
-                self.chain_addresses.get("quoters", {}).values()[0],
-                self.chain_addresses.get("flash_loan_providers", {}).get("aave_v3", self.NULL_ADDRESS),
-                self.chain_addresses.get("flash_loan_providers", {}).get("balancer", self.NULL_ADDRESS),
-            ]
-            address = await self.deployer.deploy_arbitrage_executor(self.chain, constructor_args)
-            logger.info(f"ArbExec contract loaded at {address}")
-            self.arbexec_contract = await self.deployer.get_contract(f"{self.chain.title()}_ArbExec")
+                constructor_args = [
+                    self.chain_addresses.get("tokens", {}).values()[0],
+                    self.chain_addresses.get("quoters", {}).values()[0],
+                    self.chain_addresses.get("flash_loan_providers", {}).get("aave_v3", self.NULL_ADDRESS),
+                    self.chain_addresses.get("flash_loan_providers", {}).get("balancer", self.NULL_ADDRESS),
+                ]
+                address = await self.deployer.deploy_arbitrage_executor(self.chain, constructor_args)
+                logger.info(f"ArbExec contract loaded at {address}")
+                self.arbexec_contract = await self.deployer.get_contract(contract_name)
+        except Exception as e:
+            logger.warning("Unable to deploy. Proceeding with contract executor.")
+            return
+
+        self.is_initialized = True
 
     # -------------------- Core Execution -------------------- #
     async def build_arb_tx(

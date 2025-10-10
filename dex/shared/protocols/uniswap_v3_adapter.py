@@ -9,6 +9,7 @@ from ...shared.interfaces.unified_adapter_interface import UnifiedV3AdapterInter
 from ...shared.models.arbitrage_models import SwapQuote, Token, DexPair
 from ...shared.network_config import NetworkConfig
 from ...shared.abi_fetcher import get_contract_abi_with_fallback, get_contract_abi
+from ...shared.utils.rate_limiter import rate_limited, DEFAULT_BATCH_PROCESSOR
 
 logger = logging.getLogger(__name__)
 
@@ -20,18 +21,18 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
 
     def __init__(self, engine, chain, dex_name: str = "uniswap_v3"):
         self.engine = engine
-        self.w3: AsyncWeb3 = engine.w3
+        self.w3 = engine.w3
         self.dex_name = dex_name
         self.chain = chain
         self.protocol_version = "v3"
         self.protocol_name = dex_name.replace("_", " ").title()
 
         # Load network-aware config
-        cfg = NetworkConfig.get_all_configs()[self.chain]
-        dex_cfg = cfg["dexes"][dex_name]
-        self.factory_address = dex_cfg["factory"]
-        self.router_address = dex_cfg["router"]
-        self.quoter_address = dex_cfg["quoter"]
+        self.cfg = NetworkConfig.get_all_configs()[self.chain]
+        self.dex_cfg = self.cfg["dexes"][dex_name]
+        self.factory_address = self.dex_cfg["factory"]
+        self.router_address = self.dex_cfg["router"]
+        self.quoter_address = self.dex_cfg["quoter"]
 
         # Fee tiers
         self.fee_tiers = STANDARD_V3_FEE_TIERS
@@ -42,17 +43,17 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         self.quoter_abi = None
         self.pool_abi = None
 
-        # Contracts
         self.factory_contract = None
         self.router_contract = None
         self.quoter_contract = None
 
         # Caches
-        self.pool_cache: Dict[str, str] = {}
-        self.token_cache: Dict[str, Token] = {}
+        self.pool_cache: Dict[str, str] = {}          # "a-b-fee" -> pool addr
+        self.token_cache: Dict[str, Token] = {}       # addr -> Token
         self.token_decimals_cache: Dict[str, int] = {}
         self.price_cache: Dict[str, Decimal] = {}
 
+        # Misc
         self._initialized = False
 
     # ----------------------------------------------------------------------
@@ -62,8 +63,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         if self._initialized:
             return
         try:
-            cfg = NetworkConfig.is_mainnet()
-            network = "mainnet" if cfg else "testnet"
+            network = self.cfg["network_name"]
 
             self.factory_abi = await get_contract_abi_with_fallback(self.chain, network, self.factory_address, "uniswap_v3_factory")
             self.router_abi = await get_contract_abi_with_fallback(self.chain, network, self.router_address, "uniswap_v3_router")
@@ -92,13 +92,13 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         if address in self.token_cache:
             return self.token_cache[address]
 
-        token_info = self.engine.erc20_helper.get_token_info(address)
+        token_info = await self.engine.erc20_helper.get_token_info(address)
 
         token = Token(address=address, symbol=token_info["symbol"], name=token_info["name"], decimals=token_info["decimals"])
         self.token_cache[address] = token
         return token
 
-    async def _get_token_decimals(self, address: str) -> int:
+    async def get_token_decimals(self, address: str) -> int:
         if address in self.token_decimals_cache:
             return self.token_decimals_cache[address]
         try:
@@ -111,6 +111,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
     # ----------------------------------------------------------------------
     # Pool discovery
     # ----------------------------------------------------------------------
+    @rate_limited()
     async def get_pool_address(self, token_a: str, token_b: str, fee: int) -> Optional[str]:
         await self.initialize()
         key = (token_a, token_b, fee)
@@ -124,7 +125,11 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             self.pool_cache[key] = pool_address
             return pool_address
         except Exception as e:
-            logger.error(f"Error getting pool for {token_a}/{token_b} fee {fee}: {e}")
+            # Reduce log level for rate limit errors to prevent spam
+            if "429" in str(e) or "Too Many Requests" in str(e):
+                logger.debug(f"Rate limited getting pool for {token_a}/{token_b} fee {fee}: {e}")
+            else:
+                logger.error(f"Error getting pool for {token_a}/{token_b} fee {fee}: {e}")
             return None
 
     async def get_pool(self, token_a: str, token_b: str, fee: int) -> Optional[str]:
@@ -140,11 +145,13 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                 for fee in self.fee_tiers:
                     tasks.append(self._make_dexpair_task(token_a, token_b, fee))
 
-        dexpairs = await asyncio.gather(*tasks, return_exceptions=True)
+        # Use batch processor to avoid overwhelming RPC
+        dexpairs = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
         for dp in dexpairs:
             if isinstance(dp, DexPair):
                 key = (dp.token_a.address, dp.token_b.address)
                 results.setdefault(key, []).append(dp)
+                
         return results
 
     async def _make_dexpair_task(self, token_a: str, token_b: str, fee: int) -> Optional[DexPair]:
@@ -631,7 +638,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             token1 = await pool_contract.functions.token1().call()
             liquidity = await pool_contract.functions.liquidity().call()
             fee = await pool_contract.functions.fee().call()
-            slot0_data = await pool_contract.functions.slot0().call()
+            slot0_data = await self._get_pool_slot0(pool_address)
             if slot0_data:
                 sqrt_price, tick = slot0_data
                 return {
@@ -655,15 +662,75 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         try:
             pool_contract = self.w3.eth.contract(address=pool_address, abi=self.pool_abi)
             slot0 = await pool_contract.functions.slot0().call()
-            return slot0[0], slot0[1]  # sqrtPriceX96, tick
+            
+            # Handle different return formats
+            if isinstance(slot0, (list, tuple)) and len(slot0) >= 2:
+                return slot0[0], slot0[1]  # sqrtPriceX96, tick
+            else:
+                logger.warning(f"Unexpected slot0 format for pool {pool_address}: {slot0}")
+                return None
+                
         except Exception as e:
-            logger.error(f"Error getting slot0 for pool {pool_address}: {e}")
+            logger.debug(f"slot0() call failed for pool {pool_address}, trying alternative approaches: {e}")
+            
+            # Fallback 1: Try with minimal slot0 ABI
+            try:
+                minimal_slot0_abi = [
+                    {
+                        "inputs": [],
+                        "name": "slot0",
+                        "outputs": [
+                            {"name": "sqrtPriceX96", "type": "uint160"},
+                            {"name": "tick", "type": "int24"}
+                        ],
+                        "stateMutability": "view",
+                        "type": "function"
+                    }
+                ]
+                
+                minimal_contract = self.w3.eth.contract(address=pool_address, abi=minimal_slot0_abi)
+                slot0_minimal = await minimal_contract.functions.slot0().call()
+                
+                if isinstance(slot0_minimal, (list, tuple)) and len(slot0_minimal) >= 2:
+                    logger.debug(f"Minimal ABI decode successful for pool {pool_address}")
+                    return slot0_minimal[0], slot0_minimal[1]
+                    
+            except Exception as minimal_error:
+                logger.debug(f"Minimal ABI approach failed for pool {pool_address}: {minimal_error}")
+            
+            # Fallback 2: Manual raw call with data decoding
+            try:
+                # slot0() function selector: 0x3850c7bd
+                call_data = "0x3850c7bd"
+                result = await self.w3.eth.call({
+                    "to": pool_address,
+                    "data": call_data
+                })
+                
+                if len(result) >= 64:  # At least 2 32-byte words for sqrtPriceX96 and tick
+                    # Decode first 32 bytes as uint160 (sqrtPriceX96)
+                    sqrt_price_x96 = int.from_bytes(result[12:32], byteorder='big')  # Skip first 12 bytes for uint160
+                    # Decode next 32 bytes as int24 (tick) - but it's stored as int256
+                    tick_bytes = result[32:64]
+                    tick = int.from_bytes(tick_bytes, byteorder='big', signed=True)
+                    # Convert to int24 range
+                    if tick > 2**23 - 1:
+                        tick = tick - 2**256
+                    
+                    logger.debug(f"Manual decode successful for pool {pool_address}: sqrtPriceX96={sqrt_price_x96}, tick={tick}")
+                    return sqrt_price_x96, tick
+                    
+            except Exception as manual_error:
+                logger.debug(f"Manual decoding also failed for pool {pool_address}: {manual_error}")
+            
+            # Fallback 3: Return None but don't spam error logs
+            logger.warning(f"All slot0 decoding methods failed for pool {pool_address}, skipping")
             return None
 
     async def get_tickBitmap(self, pool_address: str, wordPosition: int) -> Optional[int]:
         try:
             pool_contract = self.w3.eth.contract(address=pool_address, abi=self.pool_abi)
-            tickBitmap = await pool_contract.functions.tickBitmap(tick).call()
+            tickBitmap = await pool_contract.functions.tickBitmap(wordPosition).call()
             return tickBitmap
         except Exception as e:
             logger.error(f"Error getting tickBitmap for pool {pool_address}: {e}")

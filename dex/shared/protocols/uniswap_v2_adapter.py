@@ -9,6 +9,7 @@ from ...shared.interfaces.unified_adapter_interface import UnifiedV2AdapterInter
 from ...shared.network_config import NetworkConfig
 from ...shared.abi_fetcher import get_contract_abi_with_fallback, get_contract_abi
 from ...shared.models.arbitrage_models import SwapQuote, Token, DexPair
+from ...shared.utils.rate_limiter import rate_limited, DEFAULT_BATCH_PROCESSOR
 from web3.exceptions import Web3Exception
 
 logger = logging.getLogger(__name__)
@@ -19,17 +20,17 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
     
     def __init__(self, engine, chain, dex_name="uniswap_v2"):
         self.engine = engine
-        self.w3: AsyncWeb3 = engine.w3
+        self.w3 = engine.w3
         self.dex_name = dex_name
         self.chain = chain
         self.protocol_version = "v2"
         self.protocol_name = dex_name.replace("_", " ").title()
 
         # Load network-aware config
-        cfg = NetworkConfig.get_all_configs()[chain]
-        dex_cfg = cfg["dexes"][dex_name]
-        self.factory_address = dex_cfg["factory"]
-        self.router_address = dex_cfg["router"]
+        self.cfg = NetworkConfig.get_all_configs()[chain]
+        self.dex_cfg = self.cfg["dexes"][dex_name]
+        self.factory_address = self.dex_cfg["factory"]
+        self.router_address = self.dex_cfg["router"]
 
         # ABIs (lazy load in initialize)
         self.factory_abi = None
@@ -57,8 +58,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         if self._initialized:
             return
         try:
-            cfg = NetworkConfig.is_mainnet()
-            network = "mainnet" if cfg else "testnet"
+            network = self.cfg["network_name"]
 
             self.factory_abi = await get_contract_abi_with_fallback(self.chain, network, self.factory_address, "uniswap_v2_factory")
             self.pair_abi = await get_contract_abi_with_fallback(self.chain, network, "0x0000000000000000000000000000000000000000", "uniswap_v2_pair")
@@ -83,13 +83,13 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         if address in self.token_cache:
             return self.token_cache[address]
 
-        token_info = self.engine.erc20_helper.get_token_info(address)
+        token_info = await self.engine.erc20_helper.get_token_info(address)
 
         token = Token(address=address, symbol=token_info["symbol"], name=token_info["name"], decimals=token_info["decimals"])
         self.token_cache[address] = token
         return token
 
-    async def _get_token_decimals(self, address: str) -> int:
+    async def get_token_decimals(self, address: str) -> int:
         if address in self.token_decimals_cache:
             return self.token_decimals_cache[address]
         try:
@@ -102,6 +102,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
     # ----------------------------------------------------------------------
     # Pair discovery
     # ----------------------------------------------------------------------
+    @rate_limited()
     async def get_pair_address(self, token_a: str, token_b: str) -> Optional[str]:
         await self.initialize()
         key = (token_a, token_b, 3000)
@@ -125,23 +126,21 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         if limit:
             total = min(total, limit)
 
-        results = {}
+        results: Dict[str, DexPair] = {}
+        tasks = []
         for i in range(total):
             pair_address = await self.factory_contract.functions.allPairs(i).call()
             pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
             token0_addr = await pair.functions.token0().call()
             token1_addr = await pair.functions.token1().call()
 
-            t0 = await self._build_token(token0_addr)
-            t1 = await self._build_token(token1_addr)
-
-            results[pair_address] = DexPair(
-                address=pair_address,
-                token_a=t0,
-                token_b=t1,
-                dex_name=self.dex_name,
-                protocol_version=self.protocol_version,
-            )
+            tasks.append(self._make_dexpair_task(token0_addr, token1_addr, pair_address))
+        
+        results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
+        for dp in results:
+            if isinstance(dp, DexPair):
+                key = (dp.token_a.address, dp.token_b.address)
+                results.setdefault(key, []).append(dp)
         return results
 
     async def get_pairs_for_tokens(self, tokens: List[str], limit: Optional[int] = None) -> Dict[str, DexPair]:
@@ -153,25 +152,33 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         if limit:
             total = min(total, limit)
 
-        results = {}
+        results: Dict[Tuple[str, str], List[DexPair]] = {}
+        tasks = []
         for i in range(total):
             pair_address = await self.factory_contract.functions.allPairs(i).call()
             pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
             token0_addr = (await pair.functions.token0().call()).lower()
             token1_addr = (await pair.functions.token1().call()).lower()
-
             if token0_addr in token_set or token1_addr in token_set:
-                t0 = await self._build_token(token0_addr)
-                t1 = await self._build_token(token1_addr)
-                results[pair_address] = DexPair(
-                    address=pair_address,
-                    token_a=t0,
-                    token_b=t1,
-                    dex_name=self.dex_name,
-                    protocol_version=self.protocol_version,
-                )
+                tasks.append(self._make_dexpair_task(token0_addr, token1_addr, pair_address))
+        
+        results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
+        for dp in results:
+            if isinstance(dp, DexPair):
+                key = (dp.token_a.address, dp.token_b.address)
+                results.setdefault(key, []).append(dp)
         return results
 
+    async def _make_dexpair_task(self, token_a: str, token_b: str, pair_addr: str) -> Optional[DexPair]:
+        t0 = await self._build_token(token_a)
+        t1 = await self._build_token(token_b)
+        return DexPair(
+            address=pair_addr,
+            token_a=t0,
+            token_b=t1,
+            dex_name=self.dex_name,
+            protocol_version=self.protocol_version,
+        )
     # ----------------------------------------------------------------------
     # Reserves / price helpers (same signatures as your old file)
     # ----------------------------------------------------------------------
@@ -297,7 +304,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         """Get output amounts for a given input amount and token path"""
         try:
             # Get token decimals for proper conversion
-            token_in_decimals = await self._get_token_decimals(path[0])
+            token_in_decimals = await self.get_token_decimals(path[0])
             
             # Convert amount to wei using actual token decimals
             amount_in_wei = int(amount_in * Decimal(10**token_in_decimals))
@@ -308,7 +315,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             # Convert back to decimal amounts using respective token decimals
             decimal_amounts = []
             for i, amount in enumerate(amounts):
-                token_decimals = await self._get_token_decimals(path[i])
+                token_decimals = await self.get_token_decimals(path[i])
                 decimal_amounts.append(Decimal(amount) / Decimal(10**token_decimals))
             
             return decimal_amounts

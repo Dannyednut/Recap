@@ -10,6 +10,7 @@ class EthereumConfig:
     # Network Configuration
     CHAIN_ID = _network_config["chain_id"]
     CHAIN_NAME = _network_config["chain_name"]
+    NETWORK = _network_config["network_name"]
     RPC_URL = _network_config["rpc_url"]
     WSS_URL = _network_config["ws_url"]
     
@@ -34,8 +35,8 @@ class EthereumConfig:
     UNISWAP_V3_FACTORY = _network_config["dexes"]["uniswap_v3"]["factory"]
     UNISWAP_V3_QUOTER_V2 = _network_config["dexes"]["uniswap_v3"]["quoter"]
     
-    SUSHISWAP_ROUTER = _network_config["dexes"]["sushiswap"]["router"]
-    SUSHISWAP_FACTORY = _network_config["dexes"]["sushiswap"]["factory"]
+    SUSHISWAP_ROUTER = _network_config["dexes"]["sushiswap_v2"]["router"]
+    SUSHISWAP_FACTORY = _network_config["dexes"]["sushiswap_v2"]["factory"]
     
     # Flash Loan Providers
     AAVE_LENDING_POOL = "0x7d2768dE32b0b80b7a3454c06BdAc94A69DDc7A9"

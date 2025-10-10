@@ -149,7 +149,7 @@ class ContractDeployer:
             
         except Exception as e:
             logger.error(f"Error deploying ArbitrageExecutor: {e}")
-            raise
+            return
     
     def save_deployment_info(self, file_path: str):
         """Save deployment information to file"""
