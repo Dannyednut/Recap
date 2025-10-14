@@ -37,13 +37,13 @@ class ProtocolManager:
             "dexes": {
                 "pancakeswap_v2": {"type": "uniswap_v2"},
                 "pancakeswap_v3": {"type": "uniswap_v3"},
-                "biswap": {"type": "uniswap_v2"},
+                # "biswap": {"type": "uniswap_v2"},
                 # "curve": {"type": "curve"}
             },
             "protocol_priorities": {
                 "pancakeswap_v2": 1,
                 "pancakeswap_v3": 2,
-                "biswap": 3,
+                # "biswap": 3,
                 # "curve": 4
             }
         },
@@ -160,7 +160,7 @@ class ProtocolManager:
         if not adapter:
             return {"success": False, "error": f"No adapter for {best_quote.protocol}"}
 
-        return await adapter.execute_swap(amount_in, min_amount_out, token_in, token_out, to_address)
+        return await adapter.execute_swap(token_in, token_out, int(amount_in), to_address, int(min_amount_out))
 
     async def find_arbitrage_opportunities(self, token_in: str, token_out: str,
                                            amount_in: Decimal) -> List[Dict[str, Any]]:

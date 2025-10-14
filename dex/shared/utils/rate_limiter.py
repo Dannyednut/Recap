@@ -39,16 +39,15 @@ class RateLimiter:
             
             return await coro
 
-# Global rate limiters for different use cases
-DEFAULT_RATE_LIMITER = RateLimiter(max_concurrent=1, min_interval=0.2)
-CONSERVATIVE_RATE_LIMITER = RateLimiter(max_concurrent=3, min_interval=0.2)
-AGGRESSIVE_RATE_LIMITER = RateLimiter(max_concurrent=10, min_interval=0.05)
+# Pre-configured rate limiters for different use cases
+DEFAULT_RATE_LIMITER = RateLimiter(max_concurrent=5, min_interval=0.01)  # Even more conservative
+CONSERVATIVE_RATE_LIMITER = RateLimiter(max_concurrent=1, min_interval=1.0)
+AGGRESSIVE_RATE_LIMITER = RateLimiter(max_concurrent=3, min_interval=0.2)  # Reduced further
 
 def rate_limited(limiter: RateLimiter = None):
     """
     Decorator to apply rate limiting to async functions
     
-    Args:
         limiter: RateLimiter instance to use (defaults to DEFAULT_RATE_LIMITER)
     """
     if limiter is None:
@@ -62,7 +61,7 @@ def rate_limited(limiter: RateLimiter = None):
             except Exception as e:
                 # Handle rate limit errors gracefully
                 if "429" in str(e) or "Too Many Requests" in str(e):
-                    logger.debug(f"Rate limited in {func.__name__}: {e}")
+                    logger.warning(f"Rate limited in {func.__name__}: {e}")
                     # Optional: implement exponential backoff
                     await asyncio.sleep(0.5)
                     try:
@@ -108,22 +107,27 @@ class BatchProcessor:
         Returns:
             List of results from all tasks
         """
+        if not tasks:
+            return []
+            
         results = []
         
         for i in range(0, len(tasks), self.batch_size):
             batch = tasks[i:i + self.batch_size]
+            if not batch:  # Skip empty batches
+                continue
+                
             logger.info(f"Processing batch {i//self.batch_size + 1}/{(len(tasks)-1)//self.batch_size + 1} with {len(batch)} tasks")
             
             batch_results = await asyncio.gather(*batch, return_exceptions=return_exceptions)
             results.extend(batch_results)
             
-            # Delay between batches (except for the last batch)
             if i + self.batch_size < len(tasks):
                 await asyncio.sleep(self.batch_delay)
         
         return results
 
-# Global batch processor instances
-DEFAULT_BATCH_PROCESSOR = BatchProcessor(batch_size=1, batch_delay=0.2)
-CONSERVATIVE_BATCH_PROCESSOR = BatchProcessor(batch_size=5, batch_delay=0.5)
-AGGRESSIVE_BATCH_PROCESSOR = BatchProcessor(batch_size=20, batch_delay=0.1)
+# Pre-configured batch processors
+DEFAULT_BATCH_PROCESSOR = BatchProcessor(batch_size=5, batch_delay=0.01)  # Even more conservative
+CONSERVATIVE_BATCH_PROCESSOR = BatchProcessor(batch_size=2, batch_delay=2.0)
+AGGRESSIVE_BATCH_PROCESSOR = BatchProcessor(batch_size=5, batch_delay=0.5)  # Reduced further

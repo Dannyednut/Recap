@@ -8,8 +8,9 @@ import time
 
 from web3 import Web3
 from hexbytes import HexBytes
+from web3.types import TxData
 
-from dex.shared.models.arbitrage_models import ArbitrageOpportunity
+from dex.shared.models.arbitrage_models import ArbitrageOpportunity, Token, DexPair
 from dex.shared.interfaces.base_engine import BaseArbitrageStrategy
 from dex.shared.executors.contract_executor import ContractExecutor
 from dex.shared.utils.optimality_solver import calcBorrowAmountV2, calcBorrowAmountV3
@@ -77,7 +78,7 @@ class MempoolMonitor:
 
         # queue + workers
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=getattr(self.config, "QUEUE_MAXSIZE", 2000))
-        self.worker_count = getattr(self.config, "ANALYZER_WORKERS", 12)
+        self.worker_count = getattr(self.config, "ANALYZER_WORKERS", 1)
         self.workers: List[asyncio.Task] = []
 
         # concurrency for RPC-like calls
@@ -174,9 +175,10 @@ class MempoolMonitor:
                     tx_hash = data["result"]
                 if tx_hash:
                     try:
-                        self.queue.put_nowait(tx_hash)
+                        tx = await self.w3.eth.get_transaction(tx_hash)
+                        self.queue.put_nowait(tx)
                     except asyncio.QueueFull:
-                        logger.debug("Queue full; dropping tx %s", tx_hash)
+                        logger.warning("Queue full; dropping tx %s", tx_hash)
             except asyncio.TimeoutError:
                 try:
                     await self.websocket.send(json.dumps({"id": 999, "method": "eth_chainId", "params": []}))
@@ -188,19 +190,19 @@ class MempoolMonitor:
 
     async def _polling_monitoring(self):
         while self.is_monitoring:
-            logger.info(f"[{self.chain.title()}] Polling for pending transactions...")
+            # logger.info(f"[{self.chain.title()}] Polling for pending transactions...")
             try:
                 if self.w3:
                     latest_block = await self.w3.eth.get_block("pending", full_transactions=True)
                     for tx in latest_block.transactions[-50:]:
                         try:
                             # logger.info("Found pending tx: %s", tx.hash.hex())
-                            self.queue.put_nowait(tx.hash.hex())
+                            self.queue.put_nowait(tx)
                         except asyncio.QueueFull:
                             break
                 await asyncio.sleep(0.5)
             except Exception as e:
-                logger.error("Polling error: %s", e)
+                logger.error(f"Polling error: {e}")
                 await asyncio.sleep(1.0)
 
     # -------------------------
@@ -208,9 +210,9 @@ class MempoolMonitor:
     # -------------------------
     async def _analyzer_worker(self):
         while True:
-            tx_hash = await self.queue.get()
+            tx = await self.queue.get()
             try:
-                await self._analyze_transaction(tx_hash)
+                await self._analyze_transaction(tx)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -218,32 +220,37 @@ class MempoolMonitor:
             finally:
                 self.queue.task_done()
 
-    async def _analyze_transaction(self, tx_hash: str):
+    async def _analyze_transaction(self, tx: TxData):
         # dedupe
+        tx_hash = tx.hash.hex()
         if tx_hash in self.processed_txs:
             return
         self.processed_txs.add(tx_hash)
         if len(self.processed_txs) > self.max_processed_txs:
             self.processed_txs.clear()
 
-        tx = await self._get_transaction_details(tx_hash)
-        if not tx or not tx.to:
-            return
+        # tx = await self._get_transaction_details(tx_hash)
+        # if not tx or not tx.to:
+        #     return
 
-        to_addr = tx.to.lower()
-        adapter = self.router_map.get(to_addr)
+        to_addr = tx.get("to")
+        if not to_addr:
+            return
+        adapter = self.router_map.get(to_addr.lower())
         if not adapter:
             return
 
         # decode
         try:
+            logger.info(f"[{self.chain.title()}] - Analyzing tx: {tx_hash[:6]}... to {adapter.dex_name}")
             swap_info = adapter.decode_swap(tx.input)
         except Exception as e:
-            logger.debug("Adapter decode failed: %s", e)
+            logger.warning("Adapter decode failed: %s", e)
             swap_info = None
-        if not swap_info:
+        if not swap_info or "error" in swap_info:
             return
 
+        logger.info(f"Swap Info: {swap_info['function']}")
         token_in = swap_info["token_in"]
         token_out = swap_info["token_out"]
         amount_in_raw = swap_info["amount_in"]
@@ -266,7 +273,6 @@ class MempoolMonitor:
         pool = await maybe_await(adapter.get_pool(token_in, token_out, fee))
         if not pool:
             return
-
         # get cached directional state (handles V2 & V3 internally)
         pool_state = await self._get_cached_pool_state(adapter, pool, token_in, token_out, fee)
         if not pool_state:
@@ -280,6 +286,7 @@ class MempoolMonitor:
         # estimate impact using reserve_in when available, otherwise liquidity
         denom = reserve_in if (reserve_in and reserve_in > 0) else (liquidity if liquidity and liquidity > 0 else Decimal("1e-12"))
         impact_est = amount_in / denom
+        logger.info(f"Impact Est: {impact_est}")
         if impact_est < self.min_price_impact:
             return
 
@@ -313,7 +320,7 @@ class MempoolMonitor:
                     else:
                         post_price = None
         except Exception as e:
-            logger.debug("Simulation failed for adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
+            logger.warning("Simulation failed for adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
             post_price = None
 
         if post_price is None:
@@ -581,7 +588,7 @@ class MempoolMonitor:
                             self.pool_cache[key] = entry
                             return entry
         except Exception as e:
-            logger.debug("Failed to fetch pool state from adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
+            logger.error("Failed to fetch pool state from adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
             return None
 
         return None
@@ -601,7 +608,7 @@ class MempoolMonitor:
                 # if tasks:
                 #     await asyncio.gather(*tasks, return_exceptions=True)
             except Exception as e:
-                logger.debug("Pool refresher error: %s", e)
+                logger.error("Pool refresher error: %s", e)
             await asyncio.sleep(self.pool_cache_ttl)
 
     async def execute_opportunity(self, opportunity: ArbitrageOpportunity):
@@ -671,7 +678,7 @@ class MempoolMonitor:
             async with AsyncSemaphoreContext(self.rpc_semaphore):
                 return self.w3.eth.get_transaction(tx_hash) if self.w3 else None
         except Exception as e:
-            logger.debug("Failed to fetch tx %s: %s", tx_hash, e)
+            logger.warning("Failed to fetch tx %s: %s", tx_hash, e)
             return None
 
     async def _notify_callbacks(self, opportunity: ArbitrageOpportunity):

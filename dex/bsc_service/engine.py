@@ -27,6 +27,7 @@ class BSCEngine(BaseEngine):
     def __init__(self, config: BSCConfig):
         self.config = config
         self.w3: Optional[AsyncWeb3] = None
+        self.public_w3: Optional[AsyncWeb3] = None
         self.account: Optional[Account] = None
         self.wallet_address: Optional[str] = None
         self.erc20_helper: Optional[ERC20Helper] = None
@@ -37,6 +38,7 @@ class BSCEngine(BaseEngine):
         try:
             # Initialize Web3 connection
             self.w3 = AsyncWeb3(AsyncWeb3.AsyncHTTPProvider(self.config.RPC_URL))
+            self.public_w3 = AsyncWeb3(AsyncWeb3.AsyncHTTPProvider(self.config.PUBLIC_RPC_URL))
             self.w3.middleware_onion.inject(async_geth_poa_middleware, layer=0)
             
             # Check connection

@@ -298,7 +298,7 @@ class MultiChainDEXService:
         while True:
             try:
                 if self.manager:
-                    stats = await self.manager.get_stats()
+                    stats = self.manager.get_stats()
                     logger.info(f"Arbitrage Stats: {json.dumps(stats['global'], indent=2)}")
                     
                 

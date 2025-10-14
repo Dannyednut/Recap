@@ -89,18 +89,22 @@ class BSCArbitragePipeline:
         """Start the arbitrage pipeline"""
         logger.info(f"Started {self.config.CHAIN_NAME} arbitrage pipeline")
         
-        # Start token discovery service
-        await self.token_discovery.start()
+        # Start token discovery service in background (non-blocking)
+        asyncio.create_task(self.token_discovery.start())
         # Start internal monitor
         self.triangular_monitor_task = asyncio.create_task(self.triangular_arbitrage.start_scanning())
-        # Pipeline uses polling approach - set monitoring flag and start polling
-        self.mempool_monitor.is_monitoring = True
-        self.mempool_pooling_task = asyncio.create_task(self.mempool_monitor._polling_monitoring())
+        self.cross_monitor_task = asyncio.create_task(self.cross_arbitrage.pipeline_price_monitoring())
+
+        if getattr(self.config, "MEMPOOL_MONITOR_ENABLED", True):
+            self.mempool_pooling_task = asyncio.create_task(self.mempool_monitor.start_polling())
+            self.mempool_processor_task = asyncio.create_task(self._process_mempool_opportunities())
+        else:
+            self.mempool_pooling_task = None
+            self.mempool_processor_task = None
         
         # Start opportunity processors
         self.cross_processor_task = asyncio.create_task(self._process_cross_opportunities())
         self.triangular_processor_task = asyncio.create_task(self._process_triangular_opportunities())
-        self.mempool_processor_task = asyncio.create_task(self._process_mempool_opportunities())
         
         # Start opportunity scanners
         self.cross_scanner_task = asyncio.create_task(self._scan_cross_opportunities())
@@ -108,6 +112,7 @@ class BSCArbitragePipeline:
         
         # Store tasks for later management
         self.running_tasks = [
+            self.cross_monitor_task,
             self.triangular_monitor_task, 
             self.cross_processor_task, 
             self.triangular_processor_task,
@@ -115,11 +120,40 @@ class BSCArbitragePipeline:
             self.triangular_scanner_task
         ]
 
-        if getattr(self.config, "MEMPOOL_MONITOR_ENABLED", True):
+        if self.mempool_processor_task and self.mempool_pooling_task:
             self.running_tasks.extend([self.mempool_processor_task, self.mempool_pooling_task])
         
         # Don't await - let tasks run in background
         logger.info(f"[SUCCESS] {self.config.CHAIN_NAME} arbitrage pipeline started with {len(self.running_tasks)} background tasks")
+
+    async def stop(self):
+        """Stop all running tasks and cleanup"""
+        logger.info(f"Stopping {self.config.CHAIN_NAME} arbitrage pipeline...")
+        
+        # Stop mempool monitoring
+        if hasattr(self, 'mempool_monitor'):
+            self.mempool_monitor.is_monitoring = False
+            
+        # Cancel all running tasks
+        if hasattr(self, 'running_tasks'):
+            for task in self.running_tasks:
+                if task and not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception as e:
+                        logger.warning(f"Error stopping task: {e}")
+                        
+        # Stop token discovery
+        if hasattr(self, 'token_discovery'):
+            try:
+                await self.token_discovery.stop()
+            except Exception as e:
+                logger.warning(f"Error stopping token discovery: {e}")
+                
+        logger.info(f"{self.config.CHAIN_NAME} arbitrage pipeline stopped")
     
     def add_opportunity_callback(self, callback: Callable):
         """Add callback for when opportunities are found"""
@@ -133,11 +167,8 @@ class BSCArbitragePipeline:
         """Continuously scan for cross-exchange arbitrage opportunities"""
         while True:
             try:
-                # Get active pairs from token discovery
-                active_pairs = self.token_discovery.get_active_pairs()
-                
                 # Scan for opportunities
-                opportunities = await self.cross_arbitrage.scan_opportunities(active_pairs)
+                opportunities = await self.cross_arbitrage.scan_opportunities()
                 
                 # Filter and queue profitable opportunities
                 for opportunity in opportunities:

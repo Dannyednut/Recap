@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import Dict, List, Any, Callable
+from typing import Dict, List, Optional
 from decimal import Decimal
 from datetime import datetime
 
@@ -69,7 +69,8 @@ class EthereumArbitrageService:
             
             # Initialize token discovery service
             self.token_discovery = EVMTokenDiscoveryService(self.engine, self.config, self.protocol_manager.adapters)
-            await self.token_discovery.initialize()
+            # Initialize token discovery in background (non-blocking)
+            asyncio.create_task(self.token_discovery.initialize())
             await self.contract_executor.initialize()
 
             # Initialize arbitrage engines

@@ -3,7 +3,7 @@ import logging
 import time
 import traceback
 from decimal import Decimal
-from typing import Dict, List, Tuple, Any, Optional, Set
+from typing import Dict, List, Tuple, Any, Optional, Set, Callable
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ from dex.shared.token_discovery import EVMTokenDiscoveryService
 from dex.shared.executors.contract_executor import ContractExecutor
 from dex.shared.utils.optimality_solver import calcBorrowAmountV2, calcBorrowAmountV3
 
-PRIORITY_TOKENS = {"USDT", "USDC", "WETH", "WBTC", "DAI"}  # used to filter/score triangles
+PRIORITY_TOKENS = {"USDT", "USDC", "WETH", "WBTC", "DAI", "BUSD", "WBNB", "WMATIC"}  # used to filter/score triangles
 
 
 class TriangularArbitrageEngine(BaseArbitrageStrategy):
@@ -72,6 +72,9 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
 
         # concurrency
         self._monitor_tasks: List[asyncio.Task] = []
+        
+        # Callback infrastructure for real-time notifications
+        self.opportunity_callbacks: List[Callable] = []
 
     # ---------------------------
     # initialization / discovery
@@ -86,11 +89,12 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         if not self.pm.is_initialized:
             await self.pm.initialize()
 
+        # Populate adapters mapping
+        self.adapters = self.pm.adapters
+
         # Swap orchestrator for router-level execution
         self.swap_orchestrator = SwapOrchestrator(self.engine, self.chain, self.pm)
 
-        # discover token lists & candidate triangular paths for each adapter
-        await self._discover_all_adapter_paths()
         logger.info("TriangularArbitrageEngine initialized.")
         self.is_initialized = True
         return self.is_initialized
@@ -137,20 +141,23 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         token_pairs = []  # list of (token0, token1)
         try:
             # adapter may have get_all_pairs or get_pairs_for_tokens; attempt both
-            if hasattr(adapter, "get_all_pairs") or hasattr(adapter, "get_all_pools"):
-                func = getattr(adapter, "get_all_pairs", adapter.get_all_pools)
-                pairs_map = await func()  # adapter returns mapping pair_address->DexPair
+            if hasattr(adapter, "get_all_pairse"):
+                pairs_map = await adapter.get_all_pairs()
+                logger.info(f"[{dex_name}] fetched {len(pairs_map)} pairs")
                 for dp in pairs_map.values():
                     token_pairs.append((dp.token_a.address.lower(), dp.token_b.address.lower()))
             else:
                 adapter_wrapper = self.token_discovery.adapters.get(dex_name)
-                tokens = await self.token_discovery.get_discovered_tokens()
+                logger.info(f"[{dex_name}] fetching pairs for tokens...")
+                token_addresses = self.token_discovery.get_discovered_token_addresses()
+                logger.info(f"[{dex_name}] fetched {len(token_addresses)} tokens")
                 # get pairs for tokens subset
-                pair_map = await adapter_wrapper.get_pairs_for_tokens(tokens[:100])
+                pair_map = await adapter_wrapper.get_pairs_for_tokens(token_addresses[:100])
+                logger.info(f"[{dex_name}] fetched {len(pair_map)} pairs")
                 for dp in pair_map.values():
                     token_pairs.append((dp.token_a.address.lower(), dp.token_b.address.lower()))
         except Exception as e:
-            logger.debug(f"[{dex_name}] pair discovery fallback: {e}")
+            logger.error(f"[{dex_name}] pair discovery fallback: {e}")
 
         # Build adjacency
         adj: Dict[str, Set[str]] = {}
@@ -178,7 +185,7 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
             # pick an orientation that includes at least one priority token when possible
             orientation_found = False
             for perm in [(a, b, c), (b, c, a), (c, a, b)]:
-                if any(tok.upper() in PRIORITY_TOKENS for tok in perm):
+                if any(tok.upper() for tok in perm):
                     filtered.append(perm)
                     orientation_found = True
                     break
@@ -200,6 +207,9 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         self.running = True
         logger.info(f"[{self.chain.title()}] Starting triangular monitoring tasks...")
 
+        # discover token lists & candidate triangular paths for each adapter
+        await self._discover_all_adapter_paths()
+
         # Tasks per adapter
         for dex_name, adapter in self.adapters.items():
             task = asyncio.create_task(self._adapter_monitor_loop(dex_name, adapter))
@@ -213,14 +223,17 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
             await asyncio.gather(*self._monitor_tasks, return_exceptions=True)
 
     async def start_scanning(self):
-        """Start background scanning tasks."""
-        logger.info(f"[{self.chain.title()}] Starting triangular scanning tasks...")
+        """Start background scanning tasks. (used by pipeline)"""
         if self.scanning:
             logger.info(f"[{self.chain.title()}] Already scanning, returning early")
             return
         self.scanning = True
         
         logger.info(f"[{self.chain.title()}] Triangular arbitrage starting {len(self.adapters)} adapters")
+
+        # discover token lists & candidate triangular paths for each adapter
+        await self._discover_all_adapter_paths()
+
         for dex_name, adapter in self.adapters.items():
             task = asyncio.create_task(self._adapter_monitor_loop(dex_name, adapter))
             self._monitor_tasks.append(task)
@@ -262,7 +275,7 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                     continue
 
                 try:
-                    prices = await adapter.get_multiple_prices(token_pairs=token_pairs)
+                    prices = await adapter.get_multiple_prices(token_pairs)
                 except Exception:
                     # Some adapters expect different param names; try fallback per-pair
                     prices = {}
@@ -369,6 +382,10 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                                 trading_path=[buy_pair, mid_pair, sell_pair],
                                 tokens_path=[tokenA, tokenB, tokenC],
                             )
+                            
+                            # REAL-TIME CALLBACK NOTIFICATION (immediate)
+                            await self._notify_opportunity_callbacks(opp)
+                            
                             # persist opportunity (engine handles caching/storage)
                             await self.engine.save_opportunity(opp, "TriangularOpportunity")
                 await asyncio.sleep(2)
@@ -416,7 +433,7 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                         sell_price=float(info["rates"]["bc"]) if info["rates"].get("bc") else 0.0,
                         trading_path=[buy_pair, mid_pair, sell_pair],
                         tokens_path=[tokenA, tokenB, tokenC, tokenA],
-                    )
+                    ) 
                     out.append(opp)
         return out
 
@@ -646,8 +663,8 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         """Get real ETH price in USD from DEX contracts"""
         try:
             # WETH and USDC addresses on Ethereum mainnet
-            weth_address = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
-            usdc_address = "0xA0b86a33E6417aeBaD06072F4b82BC47A1E28fEB"
+            weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+            usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
             
             # Try to get price from Uniswap V3 first (usually most accurate)
             eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
@@ -669,5 +686,19 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
             return Decimal("3200.00")
             
         except Exception as e:
-            logger.debug(f"Error getting ETH price: {e}")
+            logger.error(f"Error getting ETH price: {e}")
             return Decimal("3200.00")
+    
+    def add_opportunity_callback(self, callback: Callable):
+        """Add callback for real-time opportunity notifications"""
+        self.opportunity_callbacks.append(callback)
+        logger.info(f"Added opportunity callback to triangular arbitrage strategy")
+    
+    async def _notify_opportunity_callbacks(self, opportunity: ArbitrageOpportunity):
+        """Notify all registered callbacks immediately when opportunity is found"""
+        if self.opportunity_callbacks:
+            for callback in self.opportunity_callbacks:
+                try:
+                    await callback(opportunity)
+                except Exception as e:
+                    logger.error(f"Error in triangular arbitrage opportunity callback: {e}")

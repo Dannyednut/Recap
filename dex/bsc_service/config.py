@@ -12,6 +12,7 @@ class BSCConfig:
     CHAIN_NAME = _network_config["chain_name"]
     NETWORK = _network_config["network_name"]
     RPC_URL = _network_config["rpc_url"]
+    PUBLIC_RPC_URL = _network_config["public_rpc_url"]
     WSS_URL = _network_config["ws_url"]
     
     # Wallet Configuration
@@ -42,6 +43,7 @@ class BSCConfig:
     
     # Token addresses (automatically switches based on MAINNET setting)
     TOKENS = _network_config["tokens"]
+    WETH = _network_config["tokens"]["WBNB"]
     
     # Flash Loan Providers (BSC)
     VENUS_COMPTROLLER = "0xfD36E2c2a6789Db23113685031d7F16329158384"

@@ -63,10 +63,15 @@ class CacheManager:
 # - optionally: start_event_listener(callback) to run a real-time listener (provider dependent)
 # ------------------------------------------------------------
 class DexAdapter(ABC):
-    def __init__(self, w3: AsyncWeb3, factory_address: str, dex_name: str):
-        self.w3 = w3
+    def __init__(self, adapter: 'DexAdapter', factory_address: str, dex_name: str, w3):
+        self.adapter = adapter
         self.factory_address = factory_address
         self.dex_name = dex_name
+        self.w3 = w3
+        
+        # Validate factory address
+        if not factory_address or factory_address == "0x0000000000000000000000000000000000000000":
+            logger.warning(f"[{self.dex_name}] Invalid factory address: {factory_address}. Skipping discovery.")
 
     @abstractmethod
     async def get_pairs_for_tokens(self, tokens: List[str]) -> Dict[str, DexPair]:
@@ -86,9 +91,7 @@ class DexAdapter(ABC):
 # ------------------------------------------------------------
 class UniswapV2AdapterWrapper(DexAdapter):
     def __init__(self, adapter: UniswapV2Adapter):
-        super().__init__(adapter.w3, adapter.factory_address, adapter.dex_name)
-        self.adapter = adapter
-        self.w3 = adapter.w3
+        super().__init__(adapter, adapter.factory_address, adapter.dex_name, adapter.engine.public_w3)
 
     async def get_pairs_for_tokens(self, tokens: List[str]) -> Dict[str, DexPair]:
         # adapter should implement async get_pairs_for_tokens returning dict pair_address -> DexPair
@@ -99,19 +102,38 @@ class UniswapV2AdapterWrapper(DexAdapter):
         Scan PairCreated event logs once across factory to gather all new pairs in this block range.
         Returns list of DexPair (token-only metadata - address fields filled; other fields can be populated later).
         """
+        # Skip discovery if factory address is invalid
+        if not self.factory_address or self.factory_address == "0x0000000000000000000000000000000000000000":
+            logger.warning(f"[{self.dex_name}] Skipping discovery - invalid factory address")
+            return []
+            
         # PairCreated(address indexed token0, address indexed token1, address pair, uint)
         pair_sig = self.w3.keccak(text="PairCreated(address,address,address,uint256)").hex()
         try:
+            # Validate block range to prevent API errors
+            if to_block - from_block > 2000:
+                logger.warning(f"[{self.dex_name}] Block range too large ({from_block}-{to_block}), limiting to 2000 blocks")
+                to_block = from_block + 2000
+            
+            # Debug logging for troubleshooting
+            logger.warning(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
+            
+            # Ensure factory address is properly checksummed
+            factory_address = self.w3.to_checksum_address(self.factory_address)
+            
             logs: List[LogReceipt] = await self.w3.eth.get_logs(
                 {
-                    "fromBlock": from_block,
-                    "toBlock": to_block,
-                    "address": self.factory_address,
+                    "fromBlock": hex(from_block),
+                    "toBlock": hex(to_block),
+                    "address": factory_address,
                     "topics": [pair_sig],
                 }
             )
         except Exception as e:
-            logger.error(f"[{self.dex_name}] error fetching logs {e}")
+            logger.error(f"[{self.dex_name}] error fetching logs from block {from_block} to {to_block}: {e}")
+            # If it's a 400 error, the factory address might be wrong or block range invalid
+            if "400" in str(e) or "Bad Request" in str(e):
+                logger.error(f"[{self.dex_name}] Bad Request - check factory address: {self.factory_address}")
             return []
 
         results: List[DexPair] = []
@@ -135,30 +157,52 @@ class UniswapV2AdapterWrapper(DexAdapter):
 
 class UniswapV3AdapterWrapper(DexAdapter):
     def __init__(self, adapter: UniswapV3Adapter):
-        super().__init__(adapter.w3, adapter.factory_address, adapter.dex_name)
-        self.adapter = adapter
-        self.w3 = adapter.w3
+        super().__init__(adapter, adapter.factory_address, adapter.dex_name, adapter.engine.public_w3)
 
     async def get_pairs_for_tokens(self, tokens: List[str]) -> Dict[str, DexPair]:
-        return await self.adapter.get_pools_for_tokens(tokens)
+        pools_by_pair = await self.adapter.get_pools_for_tokens(tokens)
+        results: Dict[str, DexPair] = {}
+        for pair_pools in pools_by_pair.values():
+            for pool in pair_pools:
+                results[pool.address] = pool
+        return results
 
     async def discover_new_pairs(self, from_block: int, to_block: int) -> List[DexPair]:
         """
         Scan PoolCreated(address token0, address token1, uint24 fee, int24 tickSpacing, address pool)
         Data layout: non-indexed fields appear in 'data' (ABI-packed, 32-byte slots).
         """
+        # Skip discovery if factory address is invalid
+        if not self.factory_address or self.factory_address == "0x0000000000000000000000000000000000000000":
+            logger.warning(f"[{self.dex_name}] Skipping discovery - invalid factory address")
+            return []
+            
         pool_sig = self.w3.keccak(text="PoolCreated(address,address,uint24,int24,address)").hex()
         try:
+            # Validate block range to prevent API errors
+            if to_block - from_block > 2000:
+                logger.warning(f"[{self.dex_name}] Block range too large ({from_block}-{to_block}), limiting to 2000 blocks")
+                to_block = from_block + 2000
+            
+            # Debug logging for troubleshooting
+            logger.warning(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
+            
+            # Ensure factory address is properly checksummed
+            factory_address = self.w3.to_checksum_address(self.factory_address)
+                
             logs: List[LogReceipt] = await self.w3.eth.get_logs(
                 {
-                    "fromBlock": from_block,
-                    "toBlock": to_block,
-                    "address": self.factory_address,
+                    "fromBlock": hex(from_block),
+                    "toBlock": hex(to_block),
+                    "address": factory_address,
                     "topics": [pool_sig],
                 }
             )
         except Exception as e:
-            logger.error(f"[{self.dex_name}] error fetching logs {e}")
+            logger.error(f"[{self.dex_name}] error fetching logs from block {from_block} to {to_block}: {e}")
+            # If it's a 400 error, the factory address might be wrong or block range invalid
+            if "400" in str(e) or "Bad Request" in str(e):
+                logger.error(f"[{self.dex_name}] Bad Request - check factory address: {self.factory_address}")
             return []
 
         results: List[DexPair] = []
@@ -174,7 +218,7 @@ class UniswapV3AdapterWrapper(DexAdapter):
                 d = d[2:]
             fee = int(d[0:64], 16)
             # tickSpacing is next 32 bytes
-            tick_spacing = int(d[64:64 + 64], 16)
+            # tick_spacing = int(d[64:64 + 64], 16)
             pool_addr = self.w3.to_checksum_address("0x" + d[-40:])
 
             dp = DexPair(
@@ -183,8 +227,7 @@ class UniswapV3AdapterWrapper(DexAdapter):
                 token_b=Token(address=token1),
                 dex_name=self.dex_name,
                 protocol_version="v3",
-                fee_tier=fee,
-                extra={"tickSpacing": tick_spacing},
+                fee_tier=fee
             )
             results.append(dp)
         return results
@@ -331,7 +374,7 @@ class EVMTokenDiscoveryService:
                 symbol = await contract.functions.symbol().call()
                 decimals = await contract.functions.decimals().call()
             except Exception as e:
-                logger.debug(f"Error fetching token metadata for {addr}: {e}")
+                logger.error(f"Error fetching token metadata for {addr}: {e}")
                 name = "Unknown"
                 symbol = "???"
                 decimals = 18
@@ -448,7 +491,7 @@ class EVMTokenDiscoveryService:
             try:
                 tokens = list(self.discovered_tokens)
                 # convert to addresses if they are Token dataclass instances (defensive)
-                tokens = [t if isinstance(t, str) else t for t in tokens]
+                tokens = [t if isinstance(t, str) else t.address for t in tokens]
                 if not tokens:
                     await asyncio.sleep(interval_sec)
                     continue
@@ -480,8 +523,13 @@ class EVMTokenDiscoveryService:
                     ranges.append((adapter, from_block, to_block))
 
                 # perform scans in parallel (adapter.discover_new_pairs)
+                # Add small delay between requests to avoid rate limiting
                 tasks = [adapter.discover_new_pairs(fb, tb) for adapter, fb, tb in ranges]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
+                
+                # Add delay after batch to prevent overwhelming the API
+                if len(tasks) > 1:
+                    await asyncio.sleep(0.5)
 
                 for (adapter, fb, tb), res in zip(ranges, results):
                     dex = adapter.dex_name
@@ -493,6 +541,35 @@ class EVMTokenDiscoveryService:
             except Exception as e:
                 logger.error(f"incremental discovery loop error: {e}")
             await asyncio.sleep(poll_interval)
+
+    async def load_v2_pairs(self, limit: Optional[int] = None):
+        """
+        Load all V2 pairs from available V2 adapters (Uniswap V2, PancakeSwap V2, etc.)
+        
+        Args:
+            limit: Optional limit on number of pairs to load per adapter
+        """
+        total_pairs_loaded = 0
+        
+        for adapter in self.adapters.values():
+            if hasattr(adapter.adapter, 'protocol_version') and adapter.adapter.protocol_version == 'v2':
+                try:
+                    logger.info(f"Loading {adapter.dex_name} V2 pairs...")
+                    pairs = await adapter.adapter.get_all_pairs(limit=limit)
+                    
+                    if pairs:
+                        logger.info(f"Discovered {len(pairs)} pairs for {adapter.dex_name}")
+                        await self._process_discovered_pairs(adapter.dex_name, pairs.values())
+                        total_pairs_loaded += len(pairs)
+                    else:
+                        logger.warning(f"No pairs found for {adapter.dex_name}")
+                        
+                except Exception as e:
+                    logger.error(f"Error loading V2 pairs for {adapter.dex_name}: {e}")
+                    continue
+        
+        logger.info(f"Total V2 pairs loaded across all adapters: {total_pairs_loaded}")
+        return total_pairs_loaded
 
     async def _event_poller_task(self, poll_interval: int = 2):
         """
@@ -506,7 +583,7 @@ class EVMTokenDiscoveryService:
                 # if you create filters via self.w3.eth.filter you can call get_new_entries() on them here
                 await asyncio.sleep(poll_interval)
             except Exception as e:
-                logger.debug(f"event poller error: {e}")
+                logger.error(f"event poller error: {e}")
                 await asyncio.sleep(1)
 
     #----------------------------------------------------
@@ -514,22 +591,92 @@ class EVMTokenDiscoveryService:
     #----------------------------------------------------
     def get_discovered_tokens(self) -> List[Token]:
         """
-        Returns all tokens currently discovered.
+        Returns all tokens currently discovered as Token objects.
         """
-        return list(self.discovered_tokens.values())
+        tokens = []
+        for token_addr in self.discovered_tokens:
+            if token_addr in self.token_metadata:
+                meta = self.token_metadata[token_addr]
+                token = Token(
+                    address=meta.get('address', token_addr),
+                    symbol=meta.get('symbol', 'UNKNOWN'),
+                    decimals=meta.get('decimals', 18),
+                    name=meta.get('name', 'Unknown Token')
+                )
+                tokens.append(token)
+        return tokens
+
+    def get_discovered_token_addresses(self) -> List[str]:
+        """
+        Returns all discovered token addresses as strings.
+        Useful for adapter methods that expect token addresses.
+        """
+        return list(self.discovered_tokens)
 
     def get_active_pairs(self, dex_name: str = None) -> List[DexPair]:
         """
-        Returns all active pairs.
+        Returns all active pairs as DexPair objects.
         If dex_name is provided, only return pairs for that DEX.
         """
+        pairs = []
+        
         if dex_name:
-            return list(self.active_pairs.get(dex_name, set()))
+            # Get pairs for specific DEX
+            pair_addresses = self.active_pairs.get(dex_name, set())
+            pair_meta = self.pair_metadata.get(dex_name, {})
+            for pair_addr in pair_addresses:
+                if pair_addr in pair_meta:
+                    meta = pair_meta[pair_addr]
+                    pair = self._reconstruct_dexpair_from_meta(meta)
+                    if pair:
+                        pairs.append(pair)
         else:
-            pairs = []
-            for dex_pairs in self.active_pairs.values():
-                pairs.extend(dex_pairs)
-            return pairs
+            # Get pairs from all DEXes
+            for dex, pair_addresses in self.active_pairs.items():
+                pair_meta = self.pair_metadata.get(dex, {})
+                for pair_addr in pair_addresses:
+                    if pair_addr in pair_meta:
+                        meta = pair_meta[pair_addr]
+                        pair = self._reconstruct_dexpair_from_meta(meta)
+                        if pair:
+                            pairs.append(pair)
+        
+        return pairs
+
+    def _reconstruct_dexpair_from_meta(self, meta: dict) -> Optional[DexPair]:
+        """Reconstruct DexPair object from metadata dictionary"""
+        try:
+            # Reconstruct Token objects
+            token_a_meta = meta.get('token_a', {})
+            token_b_meta = meta.get('token_b', {})
+            
+            token_a = Token(
+                address=token_a_meta.get('address', ''),
+                symbol=token_a_meta.get('symbol', 'UNKNOWN'),
+                decimals=token_a_meta.get('decimals', 18),
+                name=token_a_meta.get('name', 'Unknown Token')
+            )
+            
+            token_b = Token(
+                address=token_b_meta.get('address', ''),
+                symbol=token_b_meta.get('symbol', 'UNKNOWN'),
+                decimals=token_b_meta.get('decimals', 18),
+                name=token_b_meta.get('name', 'Unknown Token')
+            )
+            
+            # Reconstruct DexPair object
+            pair = DexPair(
+                address=meta.get('address', ''),
+                token_a=token_a,
+                token_b=token_b,
+                dex_name=meta.get('dex_name', ''),
+                protocol_version=meta.get('protocol_version', 'v2')
+            )
+            
+            return pair
+        except Exception as e:
+            logger.error(f"Failed to reconstruct DexPair from meta: {e}")
+            return None
 
     def get_pairs_for_token(self, token_address: str, dex_name: str = None) -> List[DexPair]:
         """
@@ -569,16 +716,38 @@ class EVMTokenDiscoveryService:
 
         # seed tokens (will fetch metadata)
         for addr in initial:
+            if addr in self.token_metadata:
+                continue
             await self.get_token_metadata(addr)
-
-        # snapshot discovery of these tokens
-        await self.discover_pairs_for_tokens_snapshot(initial)
 
         # start background tasks
         tasks = []
+        # tasks.append(asyncio.create_task(self.discover_pairs_for_tokens_snapshot(initial)))
+        # tasks.append(asyncio.create_task(self.load_v2_pairs()))
         tasks.append(asyncio.create_task(self._continuous_incremental_task()))
         tasks.append(asyncio.create_task(self._continuous_snapshot_task()))
         # optional event poller (WS-based real-time subscription recommended)
         # tasks.append(asyncio.create_task(self._event_poller_task()))
         logger.info("Discovery service started with background tasks")
-        return tasks
+
+    async def stop(self):
+        """Stop all background tasks and cleanup"""
+        logger.info("Stopping token discovery service...")
+        
+        # Cancel background tasks
+        if hasattr(self, 'discovery_task') and self.discovery_task:
+            self.discovery_task.cancel()
+            try:
+                await self.discovery_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                logger.warning(f"Error stopping discovery task: {e}")
+                
+        # Save current state before stopping
+        try:
+            await self._save_cached_data()
+        except Exception as e:
+            logger.warning(f"Error saving cache during stop: {e}")
+            
+        logger.info("Token discovery service stopped")

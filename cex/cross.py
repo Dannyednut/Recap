@@ -206,7 +206,10 @@ class CrossExchange(Engine):
             return False, "Missing price data"
             
         # Check data freshness
-        timestamp = price_data.get('timestamp', 0)
+        timestamp = price_data.get('timestamp')
+        if timestamp is None:
+            return False, f"Missing timestamp for {exchange_name} {symbol}"
+        
         current_time = int(time.time() * 1000)  # current time in milliseconds
         if current_time - timestamp > self.max_data_age_ms:
             return False, f"Stale price data for {exchange_name} {symbol}"
@@ -225,8 +228,12 @@ class CrossExchange(Engine):
         weighted_price = Decimal('0')
         base_price = Decimal(str(side_orders[0][0]))
         
-        for price, volume in side_orders[:self.min_order_book_depth]:
-            price, volume = Decimal(str(price)), Decimal(str(volume))
+        for order in side_orders[:self.min_order_book_depth]:
+            # Handle different order book formats: [price, volume] or [price, volume, count]
+            if len(order) >= 2:
+                price, volume = Decimal(str(order[0])), Decimal(str(order[1]))
+            else:
+                continue  # Skip malformed orders
             if cumulative_volume + volume >= abs(trade_amount):
                 remaining = abs(trade_amount) - cumulative_volume
                 weighted_price += price * remaining

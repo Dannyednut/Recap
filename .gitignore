@@ -1,5 +1,9 @@
 *.env
 arbitrage.log
 *.log
+_cache_
+cache
+.local
+.vscode
 _pycache_
 __pycache__

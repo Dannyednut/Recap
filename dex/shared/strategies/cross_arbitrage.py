@@ -3,7 +3,7 @@ import logging
 import traceback
 import time
 from decimal import Decimal
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Callable
 from datetime import datetime
 import sys
 import os
@@ -45,6 +45,9 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
 
         self.price_cache = {}  # dex_name -> {"token_pair": {"price": Decimal, "timestamp": float}}
         self.last_update = {}
+        
+        # Callback infrastructure for real-time notifications
+        self.opportunity_callbacks: List[Callable] = []
         
         # Running state
         self.running = False
@@ -99,16 +102,21 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
     
-    async def scan_opportunities(self, pairs = None) -> List[ArbitrageOpportunity]:
-        """Scan for cross-DEX arbitrage opportunities (used by service)"""
-        logger.info(f"[{self.chain.title()}] Scanning cross-DEX opportunities...")
+    async def scan_opportunities(self) -> List[ArbitrageOpportunity]:
+        """Scan for cross-DEX arbitrage opportunities (used by pipeline)"""
         opportunities = []
-        monitoring_pairs = [(p.token_a.address, p.token_b.address) for p in pairs or self.token_discovery.get_active_pairs()]
+        monitoring_pairs = [(p.token_a.address, p.token_b.address) for p in self.token_discovery.get_active_pairs()]
         try:
             # Analyze current cached prices for opportunities
             for token_a, token_b in monitoring_pairs:
                 opportunity = await self._analyze_pair_opportunities(token_a, token_b)
                 if opportunity:
+                    now_ts = time.time()
+                    opp_ts = opportunity.detected_at.timestamp() if hasattr(opportunity.detected_at, 'timestamp') else now_ts
+                    
+                    if now_ts - opp_ts < 30:  # Only fresh opportunities
+                        logger.info(f"Cross-DEX Opportunity: {token_a[:8]}.../{token_b[:8]}... | Profit: {opportunity.profit_percentage:.3f}%")
+                    
                     opportunities.append(opportunity)
                     
         except Exception as e:
@@ -116,12 +124,29 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
         
         return opportunities
     
+    async def pipeline_price_monitoring(self):
+        """Scan for cross-DEX arbitrage opportunities (used by pipeline)"""
+        tasks = []
+        self.running = True
+        # Start price monitoring for each DEX
+        for dex_name, adapter in self.adapters.items():
+            tasks.append(asyncio.create_task(self._monitor_prices(dex_name, adapter)))
+        
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _monitor_prices(self, dex_name, adapter):
         """Monitor prices continuously"""
         while self.running:
             try:
                 pairs = self.token_discovery.get_active_pairs(dex_name)
-                prices = await adapter.get_multiple_prices(pairs=pairs)
+                if not pairs:
+                    logger.warning(f"No pairs found for {adapter.dex_name}")
+                    await asyncio.sleep(self.reconnect_delay)
+                    continue
+                logger.info(f"Monitoring {len(pairs)} pairs for {adapter.dex_name}")
+                monitoring_pairs = [(p.token_a.address, p.token_b.address) for p in pairs]
+                prices = await adapter.get_multiple_prices(monitoring_pairs)
                 
                 for pair_key, price in prices.items():
                     self.price_cache[dex_name][pair_key] = {
@@ -129,15 +154,14 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
                         "timestamp": time.time()
                     }
                     
-                logger.debug(f"Updated {len(prices)} {adapter.protocol_name} prices")
+                logger.info(f"Updated {len(prices)} {adapter.protocol_name} prices")
                 await asyncio.sleep(self.reconnect_delay)
-                
             except Exception as e:
                 logger.error(f"Error monitoring {adapter.protocol_name} prices: {e}")
                 await asyncio.sleep(self.reconnect_delay)
     
     async def _continuous_opportunity_detection(self):
-        """Continuously analyze cached prices for arbitrage opportunities (like CEX system)"""
+        """Continuously analyze cached prices for arbitrage opportunities with real-time callbacks"""
         while self.running:
             try:
                 for token_a, token_b in self.monitoring_pairs:
@@ -147,20 +171,14 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
                         now_ts = time.time()
                         opp_ts = opportunity.detected_at.timestamp() if hasattr(opportunity.detected_at, 'timestamp') else now_ts
                         
-                        # Skip stale opportunities (10 seconds max age)
-                        if now_ts - opp_ts > 10:
-                            logger.debug("Skipping stale DEX opportunity")
-                            continue
-                        
-                        # Profit check against threshold
-                        if opportunity.profit_percentage < self.min_profit_threshold:
-                            logger.debug("Skipping low-profit DEX opportunity")
-                            continue
-                        
-                        logger.info(f"Cross-DEX Opportunity: {token_a[:8]}.../{token_b[:8]}... | Profit: {opportunity.profit_percentage:.3f}%")
-                        
-                        # Save opportunity to engine (same as CEX)
-                        await self.engine.save_opportunity(opportunity, 'ArbitrageOpportunity')
+                        if now_ts - opp_ts < 30:  # Only fresh opportunities
+                            logger.info(f"Cross-DEX Opportunity: {token_a[:8]}.../{token_b[:8]}... | Profit: {opportunity.profit_percentage:.3f}%")
+                            
+                            # REAL-TIME CALLBACK NOTIFICATION (immediate)
+                            await self._notify_opportunity_callbacks(opportunity)
+                            
+                            # Save opportunity to engine (same as CEX)
+                            await self.engine.save_opportunity(opportunity, 'ArbitrageOpportunity')
                 
                 await asyncio.sleep(2)  # Same frequency as CEX system
                 
@@ -198,13 +216,14 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
             
             min_price = dex_prices[min_price_dex]
             max_price = dex_prices[max_price_dex]
+            logger.info(f"Cross-DEX:{token_a[:8]}.../{token_b[:8]}... | Min Price: {min_price:.6f} | Max Price: {max_price:.6f}")
             
             # Calculate profit percentage
             if min_price <= 0:
                 return None
             
             profit_pct = ((max_price - min_price) / min_price) * 100
-            
+            logger.info(f"Cross-DEX Opportunity: {token_a[:8]}.../{token_b[:8]}... | Profit: {profit_pct:.3f}%")
             # Create opportunity if profitable
             if profit_pct > self.min_profit_threshold:
                 dex = self.adapters[min_price_dex]
@@ -298,9 +317,8 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
     async def _get_eth_price_usd(self) -> Decimal:
         """Get real ETH price in USD from DEX contracts"""
         try:
-            # WETH and USDC addresses on Ethereum mainnet
-            weth_address = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
-            usdc_address = "0xA0b86a33E6417aeBaD06072F4b82BC47A1E28fEB"
+            weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+            usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
             
             # Try to get price from Uniswap V3 first (usually most accurate)
             eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
@@ -322,13 +340,27 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
             return Decimal("3200.00")
             
         except Exception as e:
-            logger.debug(f"Error getting ETH price: {e}")
+            logger.error(f"Error getting ETH price: {e}")
             return Decimal("3200.00")
     
     async def stop(self):
         """Stop price monitoring"""
         logger.info("Stopping cross-DEX price monitoring")
         self.running = False
+    
+    def add_opportunity_callback(self, callback: Callable):
+        """Add callback for real-time opportunity notifications"""
+        self.opportunity_callbacks.append(callback)
+        logger.info(f"Added opportunity callback to cross arbitrage strategy")
+    
+    async def _notify_opportunity_callbacks(self, opportunity: ArbitrageOpportunity):
+        """Notify all registered callbacks immediately when opportunity is found"""
+        if self.opportunity_callbacks:
+            for callback in self.opportunity_callbacks:
+                try:
+                    await callback(opportunity)
+                except Exception as e:
+                    logger.error(f"Error in cross arbitrage opportunity callback: {e}")
     
     async def execute_opportunity(self, opportunity: ArbitrageOpportunity, mode: str, amount_in: Decimal=None) -> ExecutionResult:
         """Execute cross arbitrage with specified execution mode (standardized method)"""

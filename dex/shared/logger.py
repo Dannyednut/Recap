@@ -5,7 +5,7 @@ import logging
 import sys
 from typing import Optional
 
-def get_logger(name: str, level: str = "INFO") -> logging.Logger:
+def get_logger(name: str, level: str = "DEBUG") -> logging.Logger:
     """
     Get a configured logger instance
     
@@ -21,7 +21,7 @@ def get_logger(name: str, level: str = "INFO") -> logging.Logger:
     # Only configure if not already configured
     if not logger.handlers:
         # Set level
-        log_level = getattr(logging, level.upper(), logging.INFO)
+        log_level = getattr(logging, level.upper(), logging.DEBUG)
         logger.setLevel(log_level)
         
         # Create console handler
@@ -43,7 +43,7 @@ def get_logger(name: str, level: str = "INFO") -> logging.Logger:
     
     return logger
 
-def setup_root_logger(level: str = "INFO", log_file: Optional[str] = None) -> None:
+def setup_root_logger(level: str = "DEBUG", log_file: Optional[str] = None) -> None:
     """
     Setup root logger configuration for the entire application
     
@@ -57,7 +57,7 @@ def setup_root_logger(level: str = "INFO", log_file: Optional[str] = None) -> No
     for handler in root_logger.handlers[:]:
         root_logger.removeHandler(handler)
     
-    log_level = getattr(logging, level.upper(), logging.INFO)
+    log_level = getattr(logging, level.upper(), logging.DEBUG)
     root_logger.setLevel(log_level)
     
     # Console handler

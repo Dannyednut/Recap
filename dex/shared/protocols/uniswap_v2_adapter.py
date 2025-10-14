@@ -31,6 +31,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         self.dex_cfg = self.cfg["dexes"][dex_name]
         self.factory_address = self.dex_cfg["factory"]
         self.router_address = self.dex_cfg["router"]
+        self.WETH = self.cfg["tokens"].get("WETH", self.cfg["tokens"].get("WBNB", self.cfg['tokens'].get("WMATIC", None)))
 
         # ABIs (lazy load in initialize)
         self.factory_abi = None
@@ -44,6 +45,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         # Caches
         self.pool_cache: Dict[str, str] = {}          # "a-b" -> pair addr
         self.token_cache: Dict[str, Token] = {}       # addr -> Token
+        self.pair_cache: Dict[str, DexPair] = {}      # addr -> DexPair
         self.token_decimals_cache: Dict[str, int] = {}
         self.price_cache: Dict[str, Decimal] = {}
 
@@ -85,7 +87,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
 
         token_info = await self.engine.erc20_helper.get_token_info(address)
 
-        token = Token(address=address, symbol=token_info["symbol"], name=token_info["name"], decimals=token_info["decimals"])
+        token = Token(address=self.w3.to_checksum_address(address), symbol=token_info["symbol"], name=token_info["name"], decimals=token_info["decimals"])
         self.token_cache[address] = token
         return token
 
@@ -93,7 +95,8 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         if address in self.token_decimals_cache:
             return self.token_decimals_cache[address]
         try:
-            decimals = await self.engine.erc20_helper.get_token_info(address)['decimals']
+            info = await self.engine.erc20_helper.get_token_info(address)
+            decimals = info['decimals']
         except Exception:
             decimals = 18
         self.token_decimals_cache[address] = decimals
@@ -122,63 +125,88 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
     async def get_all_pairs(self, limit: Optional[int] = None) -> Dict[str, DexPair]:
         """Return all pairs from the factory"""
         await self.initialize()
-        total = await self.factory_contract.functions.allPairsLength().call()
-        if limit:
-            total = min(total, limit)
+        try:
+            total = await self.factory_contract.functions.allPairsLength().call()
+            if limit:
+                total = min(total, limit)
 
-        results: Dict[str, DexPair] = {}
-        tasks = []
-        for i in range(total):
-            pair_address = await self.factory_contract.functions.allPairs(i).call()
-            pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
-            token0_addr = await pair.functions.token0().call()
-            token1_addr = await pair.functions.token1().call()
+            results: Dict[str, DexPair] = {}
+            tasks = []
+            for i in range(total):
+                pair_address = await self.factory_contract.functions.allPairs(i).call()
+                pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
+                token0_addr = await pair.functions.token0().call()
+                token1_addr = await pair.functions.token1().call()
 
-            tasks.append(self._make_dexpair_task(token0_addr, token1_addr, pair_address))
-        
-        results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
-        for dp in results:
-            if isinstance(dp, DexPair):
-                key = (dp.token_a.address, dp.token_b.address)
-                results.setdefault(key, []).append(dp)
-        return results
+                # Create the coroutine but don't await it yet - it will be awaited by the batch processor
+                task = self._make_dexpair_task(token0_addr, token1_addr, pair_address)
+                tasks.append(task)
+            
+            dexpair_results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
+            for dp in dexpair_results:
+                if isinstance(dp, DexPair):
+                    results[dp.address] = dp
+            return results
+        except Exception as e:
+            logger.error(f"Error getting all pairs: {e}")
+            # Clean up any pending tasks to avoid unawaited coroutine warnings
+            if 'tasks' in locals():
+                for task in tasks:
+                    if hasattr(task, 'close'):
+                        task.close()
+            return {}
 
     async def get_pairs_for_tokens(self, tokens: List[str], limit: Optional[int] = None) -> Dict[str, DexPair]:
         """Return all pairs that involve any token in the list"""
         await self.initialize()
         token_set = {t.lower() for t in tokens}
+        try:
+            total = await self.factory_contract.functions.allPairsLength().call()
+            if limit:
+                total = min(total, limit)
 
-        total = await self.factory_contract.functions.allPairsLength().call()
-        if limit:
-            total = min(total, limit)
-
-        results: Dict[Tuple[str, str], List[DexPair]] = {}
-        tasks = []
-        for i in range(total):
-            pair_address = await self.factory_contract.functions.allPairs(i).call()
-            pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
-            token0_addr = (await pair.functions.token0().call()).lower()
-            token1_addr = (await pair.functions.token1().call()).lower()
-            if token0_addr in token_set or token1_addr in token_set:
-                tasks.append(self._make_dexpair_task(token0_addr, token1_addr, pair_address))
-        
-        results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
-        for dp in results:
-            if isinstance(dp, DexPair):
-                key = (dp.token_a.address, dp.token_b.address)
-                results.setdefault(key, []).append(dp)
-        return results
+            tasks = []
+            for i in range(total):
+                pair_address = await self.factory_contract.functions.allPairs(i).call()
+                pair = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
+                token0_addr = (await pair.functions.token0().call()).lower()
+                token1_addr = (await pair.functions.token1().call()).lower()
+                if token0_addr in token_set or token1_addr in token_set:
+                    # Create the coroutine but don't await it yet - it will be awaited by the batch processor
+                    task = self._make_dexpair_task(token0_addr, token1_addr, pair_address)
+                    tasks.append(task)
+            
+            dexpairs = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
+            results: Dict[str, DexPair] = {}
+            for dp in dexpairs:
+                if isinstance(dp, DexPair):
+                    results[dp.address] = dp
+            return results
+        except Exception as e:
+            logger.error(f"Error getting pairs for tokens: {e}")
+            # Clean up any pending tasks to avoid unawaited coroutine warnings
+            if 'tasks' in locals():
+                for task in tasks:
+                    if hasattr(task, 'close'):
+                        task.close()
+            return {}
 
     async def _make_dexpair_task(self, token_a: str, token_b: str, pair_addr: str) -> Optional[DexPair]:
+        pair_addr = self.w3.to_checksum_address(pair_addr)
+        if pair_addr in self.pair_cache:
+            return self.pair_cache[pair_addr]
+            
         t0 = await self._build_token(token_a)
         t1 = await self._build_token(token_b)
-        return DexPair(
+        dp = DexPair(
             address=pair_addr,
             token_a=t0,
             token_b=t1,
             dex_name=self.dex_name,
             protocol_version=self.protocol_version,
         )
+        self.pair_cache[pair_addr] = dp
+        return dp
     # ----------------------------------------------------------------------
     # Reserves / price helpers (same signatures as your old file)
     # ----------------------------------------------------------------------
@@ -201,15 +229,17 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
     async def get_token_price(self, token_a: str, token_b: str) -> Optional[Decimal]:
         """Get price of token_a in terms of token_b from Uniswap V2 pool"""
         try:
+            token_a = self.w3.to_checksum_address(token_a)
+            token_b = self.w3.to_checksum_address(token_b)
             pair_address = await self.get_pair_address(token_a, token_b)
             if not pair_address:
                 return None
                 
-            reserves = await self.get_reserves(pair_address)
+            reserves = await self.get_reserves(token_a, token_b)
             if not reserves:
                 return None
                 
-            reserve0, reserve1, _ = reserves
+            reserve0, reserve1 = reserves
             
             # Get token order in pair
             pair_contract = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
@@ -233,67 +263,57 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             logger.error(f"Error getting price for {token_a}/{token_b}: {e}")
             return None
     
-    async def get_pair_price(self, pair_address: str) -> Optional[Decimal]:
-        """Get price of token_a in terms of token_b from Uniswap V2 pool"""
-        try:  
-            reserves = await self.get_reserves(pair_address)
-            if not reserves:
-                return None
+    # async def get_pair_price(self, pair_address: str) -> Optional[Decimal]:
+    #     """Get price of token_a in terms of token_b from Uniswap V2 pool"""
+    #     try:  
+    #         # Get reserves directly from pair contract
+    #         pair_contract = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
+    #         reserves = await pair_contract.functions.getReserves().call()
+    #         if not reserves:
+    #             return None
                 
-            reserve0, reserve1, _ = reserves
+    #         reserve0, reserve1, _ = reserves
             
-            # Get token order in pair
-            pair_contract = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
+    #         # Get token order in pair
+    #         pair_contract = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
             
-            price = Decimal(reserve0) / Decimal(reserve1)
+    #         price = Decimal(reserve0) / Decimal(reserve1)
                 
-            return price
+    #         return price
             
-        except Exception as e:
-            logger.error(f"Error getting price for {pair_address}: {e}")
-            return None
+    #     except Exception as e:
+    #         logger.error(f"Error getting price for {pair_address}: {e}")
+    #         return None
         
-    async def get_multiple_prices(self, token_pairs: List[Tuple[str, str]] = None, pair_addresses: List[str] = None) -> Dict[str, Decimal]:
+    async def get_multiple_prices(self, token_pairs: List[Tuple[str, str]]) -> Dict[str, Decimal]:
         """Get prices for multiple token pairs efficiently"""
-        tasks = []
-        if pair_addresses:
-            for p in pair_addresses:
-                if isinstance(p, str):
-                    task = self.get_pair_price(p)
-                    tasks.append(task)
-                elif isinstance(p, DexPair):
-                    task = self.get_pair_price(p.address)
-                    tasks.append(task)
-        elif token_pairs:
+        try:
+            tasks = []
             for token_a, token_b in token_pairs:
                 task = self.get_token_price(token_a, token_b)
                 tasks.append(task)
-        else:
-            logger.error(f"adapter.get_multiple_prices() require at least one param")
-            return
-        
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        prices = {}
-        for i, result in enumerate(results):
-            if not isinstance(result, Exception) and result is not None:
-                token_a, token_b = token_pairs[i]
-                prices[f"{token_a}/{token_b}"] = result
-                
-        return prices
+            
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            
+            prices = {}
+            for i, result in enumerate(results):
+                if not isinstance(result, Exception) and result is not None:
+                    token_a, token_b = token_pairs[i]
+                    prices[f"{token_a}/{token_b}"] = result
+                    
+            return prices
+        except Exception as e:
+            logger.error(f"Error getting multiple prices for {token_pairs}: {e}")
+            return {}
     
     async def get_pool_liquidity(self, token_a: str, token_b: str) -> Optional[Tuple[Decimal, Decimal]]:
         """Get pool liquidity for a pair"""
         try:
-            pair_address = await self.get_pair_address(token_a, token_b)
-            if not pair_address:
-                return None
-                
-            reserves = await self.get_reserves(pair_address)
+            reserves = await self.get_reserves(token_a, token_b)
             if not reserves:
                 return None
                 
-            reserve0, reserve1, _ = reserves
+            reserve0, reserve1 = reserves
             return Decimal(reserve0), Decimal(reserve1)
             
         except Exception as e:
@@ -534,9 +554,9 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             pool_contract = self.w3.eth.contract(address=pool_address, abi=self.pair_abi)
             
             # Get reserves
-            reserve0, reserve1, _ = pool_contract.functions.getReserves().call()
-            token0 = pool_contract.functions.token0().call()
-            token1 = pool_contract.functions.token1().call()
+            reserve0, reserve1, _ = await pool_contract.functions.getReserves().call()
+            token0 = await pool_contract.functions.token0().call()
+            token1 = await pool_contract.functions.token1().call()
             
             # Estimate liquidity in USD (simplified)
             # In production, you'd use price oracles
@@ -564,13 +584,13 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         Fetch spot price from reserves: price = reserve_out / reserve_in
         """
         try:
-            pair_address = await self.factory.functions.getPair(token_in, token_out).call()
-            if int(pair_address, 16) == 0:
+            pair_address = await self.get_pair_address(token_in, token_out)
+            if pair_address is None:
                 return None
             pair = self.w3.eth.contract(address=pair_address, abi=self.abi_pair)
-            reserves = pair.functions.getReserves().call()
+            reserves = await pair.functions.getReserves().call()
             reserve0, reserve1 = reserves[0], reserves[1]
-            token0 = pair.functions.token0().call()
+            token0 = await pair.functions.token0().call()
             if token_in.lower() == token0.lower():
                 return Decimal(reserve1) / Decimal(reserve0) if reserve0 > 0 else None
             else:
@@ -601,15 +621,27 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         """Fetches a transaction and decodes its input data."""
         try:
             func_obj, params = self.router_contract.decode_function_input(tx_input)
-        except ValueError as e:
-            return f"Error decoding function input. It might be a complex tx (multicall) or the wrong ABI: {e}"
 
-        if func_obj.fn_name in ['swapExactTokensForTokens', 'swapTokensForExactTokens']:
-            swap_params = params['params']
-            token_in = swap_params['tokenIn']
-            token_out = swap_params['tokenOut']
-            amount_in = swap_params['amountIn'] if 'amountIn' in swap_params else swap_params['amountInMinimum']
+            if func_obj.fn_name in ['swapExactTokensForTokens', 'swapTokensForExactTokens', 'swapExactTokensForTokensSupportingFeeOnTransferTokens']:
+                swap_params = params
+                token_in = params['path'][0]
+                token_out = params['path'][-1]
+                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
 
+            elif func_obj.fn_name in ['swapExactETHForTokens', 'swapETHForExactTokens', 'swapExactETHForTokensSupportingFeeOnTransferTokens']:
+                swap_params = params
+                token_in = self.WETH
+                token_out = params['path'][-1]
+                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
+
+            elif func_obj.fn_name in ['swapExactTokensForETH', 'swapTokensForExactETH', 'swapExactTokensForETHSupportingFeeOnTransferTokens']:
+                swap_params = params
+                token_in = params['path'][0]
+                token_out = self.WETH
+                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
+
+            else:
+                return None
             return {
                 "function": func_obj.fn_name,
                 "token_in": token_in,
@@ -617,12 +649,10 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
                 "amount_in": amount_in,
                 "raw_params": swap_params
             }
-        elif func_obj.fn_name == 'multicall':
-            # Handle transactions that wrap the swap in a multicall (more complex decoding)
-            return "This is a 'multicall' transaction, which requires further internal decoding."
-        else:
-            return f"Decoded function is {func_obj.fn_name}, not swapExactTokensForTokens or swapTokensForExactTokens."
-
+        except Exception as e:
+            logger.error(f"Error decoding function input. It might be a complex tx (multicall) or the wrong ABI: {e}")
+            return {"error": f"decoding_swap V2 failed : {str(e)}"}
+            
     async def get_pool_state(self, pool_address, token_in, token_out=None):
         info = await self._get_pool_info(pool_address)
         reserve0 = info["reserve0"]
@@ -652,7 +682,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
 
         # determine swap direction
         pair = await self.get_pool(token_in, token_out)
-        token0 = self.w3.contract(address=pair, abi=self.pair_abi).functions.token0().call()
+        token0 = await self.w3.contract(address=pair, abi=self.pair_abi).functions.token0().call()
         reserve_in, reserve_out = r0, r1 if token_in.lower() == token0.lower() else r1, r0
 
         amount_in_with_fee = amt_in * Decimal("997")  # 0.3% fee

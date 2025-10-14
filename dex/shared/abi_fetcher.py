@@ -367,11 +367,17 @@ async def get_contract_abi_with_fallback(chain: str, network: str, address: str,
     """
     try:
         # First try to fetch from API
-        logger.info(f"Attempting to fetch ABI for {chain}:{network}:{address}")
-        abi = await fetch_contract_abi(chain, network, address)
+        abi = None
+        try:
+            abi_path = os.path.join(os.path.dirname(__file__), "abis", f"{contract_type}.json")
+            with open(abi_path, "r") as f:
+                abi = json.load(f)
+        except Exception as e:
+            logger.info(f"Fetching ABI for {chain}:{network}:{address}")
+            abi = await fetch_contract_abi(chain, network, address)
         
         if abi:
-            logger.info(f"Successfully fetched ABI from API for {address}")
+            logger.info(f"Successfully fetched ABI for {address}")
             return abi
         
         # If API fetch fails, use fallback

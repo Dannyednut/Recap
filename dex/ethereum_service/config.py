@@ -12,6 +12,7 @@ class EthereumConfig:
     CHAIN_NAME = _network_config["chain_name"]
     NETWORK = _network_config["network_name"]
     RPC_URL = _network_config["rpc_url"]
+    PUBLIC_RPC_URL = _network_config["public_rpc_url"]
     WSS_URL = _network_config["ws_url"]
     
     # Wallet Configuration
@@ -44,6 +45,7 @@ class EthereumConfig:
     
     # Token addresses (automatically switches based on MAINNET setting)
     TOKENS = _network_config["tokens"]
+    WETH = _network_config["tokens"]["WETH"]
     
     # Mempool Configuration
     MEMPOOL_MONITOR_ENABLED = os.getenv("ETH_MEMPOOL_MONITOR", "False") == "True"
