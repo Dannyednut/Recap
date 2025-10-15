@@ -215,8 +215,8 @@ class MempoolMonitor:
                 await self._analyze_transaction(tx)
             except asyncio.CancelledError:
                 break
-            except Exception:
-                logger.exception("Analyzer worker error")
+            except Exception as e:
+                logger.debug("Analyzer worker error: %s", e)
             finally:
                 self.queue.task_done()
 
@@ -243,9 +243,9 @@ class MempoolMonitor:
         # decode
         try:
             logger.info(f"[{self.chain.title()}] - Analyzing tx: {tx_hash[:6]}... to {adapter.dex_name}")
-            swap_info = adapter.decode_swap(tx.input)
+            swap_info = adapter.decode_swap(tx)
         except Exception as e:
-            logger.warning("Adapter decode failed: %s", e)
+            logger.debug("Adapter decode failed: %s", e)
             swap_info = None
         if not swap_info or "error" in swap_info:
             return
@@ -258,7 +258,9 @@ class MempoolMonitor:
 
         # normalize amount by decimals if adapter provides helper
         try:
+            logger.info(f"Token In: {token_in}")
             decimals = await maybe_await(adapter.get_token_decimals(token_in))
+            logger.info(f"Decimals: {decimals}")
             if decimals is None:
                 decimals = 18
         except Exception:
@@ -267,16 +269,22 @@ class MempoolMonitor:
 
         # cheap filter by absolute size
         if amount_in < self.min_swap_size:
+            logger.info(f"Swap size too small: {amount_in} < {self.min_swap_size}")
             return
+        logger.info(f"Amount In: {amount_in}")
 
         # get pool contract/object
         pool = await maybe_await(adapter.get_pool(token_in, token_out, fee))
+        logger.info(f"Pool: {pool}")
         if not pool:
+            logger.info(f"Pool not found for {token_in} -> {token_out} ({fee})")
             return
         # get cached directional state (handles V2 & V3 internally)
         pool_state = await self._get_cached_pool_state(adapter, pool, token_in, token_out, fee)
         if not pool_state:
+            logger.info(f"Pool state not found for {token_in} -> {token_out} ({fee})")
             return
+        logger.info(f"Pool State: {pool_state}")
 
         reserve_in = pool_state.get("reserve_in")    # may be None for V3
         reserve_out = pool_state.get("reserve_out")  # may be None for V3
@@ -320,7 +328,7 @@ class MempoolMonitor:
                     else:
                         post_price = None
         except Exception as e:
-            logger.warning("Simulation failed for adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
+            logger.debug("Simulation failed for adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
             post_price = None
 
         if post_price is None:
@@ -389,7 +397,18 @@ class MempoolMonitor:
 
         # gas estimation (best-effort)
         estimated_gas = Decimal(getattr(self.config, "DEFAULT_ESTIMATED_GAS", 150_000))
-        gas_price = await self._get_gas_price()  # returns wei (Decimal)
+        try:
+            gas_price = await asyncio.wait_for(
+                self._get_gas_price(),
+                timeout=5.0
+            )
+        except asyncio.TimeoutError:
+            logger.debug("Gas price lookup timed out, using fallback")
+            gas_price = Decimal(getattr(self.config, "FALLBACK_GAS_PRICE_WEI", 100_000_000_000))
+        except Exception as e:
+            logger.debug(f"Gas price lookup failed: {e}")
+            gas_price = Decimal(getattr(self.config, "FALLBACK_GAS_PRICE_WEI", 100_000_000_000))
+
         # convert gas cost to token_in-equivalent: tough to convert generically here; we keep native estimate
         estimated_gas_cost_native = estimated_gas * Decimal(gas_price) * self.gas_price_buffer
 
@@ -455,7 +474,7 @@ class MempoolMonitor:
         try:
             await self._notify_callbacks(opportunity)
         except Exception as e:
-            logger.error("Error notifying callbacks: %s", e)
+            logger.debug("Error notifying callbacks: %s", e)
 
     # -------------------------
     # Pool state helpers (V2 & V3-aware)
@@ -588,27 +607,60 @@ class MempoolMonitor:
                             self.pool_cache[key] = entry
                             return entry
         except Exception as e:
-            logger.error("Failed to fetch pool state from adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
+            logger.debug("Failed to fetch pool state from adapter %s: %s", getattr(adapter, "dex_name", "unknown"), e)
             return None
 
         return None
 
     async def _pool_cache_refresher(self):
+        """Background pool cache refresher with proper async handling"""
         while True:
             try:
-                # tasks = []
+                refresh_tasks = []
                 for adapter in self.protocol_manager.adapters.values():
                     tracked = getattr(adapter, "pool_cache", None)
                     if not tracked:
                         continue
-                    for (token_in, token_out, fee) in tracked:
-                        pool = await maybe_await(adapter.get_pool(token_in, token_out, fee))
-                        if pool:
-                            asyncio.create_task(self._get_cached_pool_state(adapter, pool, token_in, token_out, fee))
-                # if tasks:
-                #     await asyncio.gather(*tasks, return_exceptions=True)
+
+                    # Limit concurrent refreshes to prevent overwhelming
+                    semaphore = asyncio.Semaphore(5)  # Max 5 concurrent per adapter
+
+                    # Create a snapshot to avoid "dictionary changed size during iteration"
+                    tracked_snapshot = list(tracked.keys()) if hasattr(tracked, 'keys') else list(tracked)
+                    tracked_snapshot = tracked_snapshot[:20]  # Limit to 20 pools per adapter
+
+                    for (token_in, token_out, fee) in tracked_snapshot:
+                        async def refresh_pool(adapter=adapter, token_in=token_in, token_out=token_out, fee=fee):
+                            async with semaphore:
+                                try:
+                                    pool = await asyncio.wait_for(
+                                        maybe_await(adapter.get_pool(token_in, token_out, fee)),
+                                        timeout=5.0
+                                    )
+                                    if pool:
+                                        await asyncio.wait_for(
+                                            self._get_cached_pool_state(adapter, pool, token_in, token_out, fee),
+                                            timeout=10.0
+                                        )
+                                except asyncio.TimeoutError:
+                                    logger.debug(f"Pool refresh timeout for {adapter.dex_name}: {token_in}/{token_out}")
+                                except Exception as e:
+                                    logger.debug(f"Pool refresh error for {adapter.dex_name}: {e}")
+
+                        refresh_tasks.append(refresh_pool())
+
+                if refresh_tasks:
+                    # Execute in smaller batches to prevent overwhelming
+                    batch_size = 10
+                    for i in range(0, len(refresh_tasks), batch_size):
+                        batch = refresh_tasks[i:i + batch_size]
+                        await asyncio.gather(*batch, return_exceptions=True)
+                        await asyncio.sleep(0.1)  # Small delay between batches
+
             except Exception as e:
-                logger.error("Pool refresher error: %s", e)
+                logger.debug(f"Pool refresher cycle error: {e}")
+                await asyncio.sleep(5.0)  # Longer sleep on error
+
             await asyncio.sleep(self.pool_cache_ttl)
 
     async def execute_opportunity(self, opportunity: ArbitrageOpportunity):
@@ -654,19 +706,8 @@ class MempoolMonitor:
                 )
         return None
     # -------------------------
-    # Gas & util
+    # Util
     # -------------------------
-    async def _get_gas_price(self) -> Decimal:
-        try:
-            if hasattr(self.engine, "get_fast_gas_price"):
-                gp = await maybe_await(self.engine.get_fast_gas_price())
-                return Decimal(gp)
-            if self.w3:
-                gp = self.w3.eth.gas_price
-                return Decimal(gp)
-        except Exception:
-            pass
-        return Decimal(getattr(self.config, "FALLBACK_GAS_PRICE_WEI", 100_000_000_000))
 
     async def _get_transaction_details(self, tx_hash: str):
         try:
@@ -678,7 +719,7 @@ class MempoolMonitor:
             async with AsyncSemaphoreContext(self.rpc_semaphore):
                 return self.w3.eth.get_transaction(tx_hash) if self.w3 else None
         except Exception as e:
-            logger.warning("Failed to fetch tx %s: %s", tx_hash, e)
+            logger.debug("Failed to fetch tx %s: %s", tx_hash, e)
             return None
 
     async def _notify_callbacks(self, opportunity: ArbitrageOpportunity):

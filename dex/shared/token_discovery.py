@@ -14,10 +14,10 @@ from web3.types import LogReceipt
 # adapt these imports to your project structure
 from .protocols.uniswap_v2_adapter import UniswapV2Adapter  # implements DexAdapter below
 from .protocols.uniswap_v3_adapter import UniswapV3Adapter  # implements DexAdapter below
-from dex.shared.models.arbitrage_models import Token, DexPair
+from .models.arbitrage_models import Token, DexPair
 from dex.shared.abi_fetcher import get_contract_abi_with_fallback
 from dex.shared.contract_addresses import get_base_tokens
-
+from .utils.rate_limiter import DEFAULT_BATCH_PROCESSOR
 logger = logging.getLogger(__name__)
 
 
@@ -25,11 +25,11 @@ logger = logging.getLogger(__name__)
 # Cache manager: persist/load tokens and pairs (dataclass -> dict via asdict)
 # ------------------------------------------------------------
 class CacheManager:
-    def __init__(self, cache_dir: str):
+    def __init__(self, cache_dir: str, network: str):
         self.cache_dir = cache_dir
         os.makedirs(self.cache_dir, exist_ok=True)
-        self.tokens_file = os.path.join(self.cache_dir, "token_metadata.json")
-        self.pairs_file = os.path.join(self.cache_dir, "pair_metadata.json")
+        self.tokens_file = os.path.join(self.cache_dir, f"token_metadata_{network}.json")
+        self.pairs_file = os.path.join(self.cache_dir, f"pair_metadata_{network}.json")
 
     async def save_tokens(self, token_metadata: Dict[str, dict]):
         tmp = self.tokens_file + ".tmp"
@@ -96,6 +96,35 @@ class UniswapV2AdapterWrapper(DexAdapter):
     async def get_pairs_for_tokens(self, tokens: List[str]) -> Dict[str, DexPair]:
         # adapter should implement async get_pairs_for_tokens returning dict pair_address -> DexPair
         return await self.adapter.get_pairs_for_tokens(tokens)
+    
+    async def stream_pairs_for_tokens(self, tokens: List[str]):
+        """
+        Stream pair discovery results using batch processor
+        Yields: (batch_number, batch_results) for each completed batch
+        """
+        
+        # Get tasks from adapter
+        tasks = await self.adapter.get_pairs_for_tokens(tokens, return_tasks=True)
+        
+        if not tasks:
+            return
+            
+        # Stream results using batch processor
+        total_batches = (len(tasks) - 1) // DEFAULT_BATCH_PROCESSOR.batch_size + 1 if tasks else 0
+        async for batch_num, batch_results in DEFAULT_BATCH_PROCESSOR.stream_batches(
+            tasks, return_exceptions=True, name=f"{self.dex_name}_pairs_streaming"
+        ):
+            logger.info(f"[{self.dex_name}] Processing batch {batch_num}/{total_batches} with {len(batch_results)} results")
+            
+            # Convert batch results to dict format
+            batch_dict = {}
+            for result in batch_results:
+                if isinstance(result, Exception):
+                    logger.debug(f"[{self.dex_name}] Expected exception in pair creation: {result}")
+                elif result and hasattr(result, 'address'):
+                    batch_dict[result.address] = result
+            
+            yield batch_num, batch_dict
 
     async def discover_new_pairs(self, from_block: int, to_block: int) -> List[DexPair]:
         """
@@ -116,7 +145,7 @@ class UniswapV2AdapterWrapper(DexAdapter):
                 to_block = from_block + 2000
             
             # Debug logging for troubleshooting
-            logger.warning(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
+            logger.info(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
             
             # Ensure factory address is properly checksummed
             factory_address = self.w3.to_checksum_address(self.factory_address)
@@ -166,6 +195,34 @@ class UniswapV3AdapterWrapper(DexAdapter):
             for pool in pair_pools:
                 results[pool.address] = pool
         return results
+    
+    async def stream_pairs_for_tokens(self, tokens: List[str]):
+        """
+        Stream pool discovery results using batch processor
+        Yields: (batch_number, batch_results) for each completed batch
+        """        
+        # Get tasks from adapter
+        tasks = await self.adapter.get_pools_for_tokens(tokens, return_tasks=True)
+        
+        if not tasks:
+            return
+            
+        # Stream results using batch processor
+        total_batches = (len(tasks) - 1) // DEFAULT_BATCH_PROCESSOR.batch_size + 1 if tasks else 0
+        async for batch_num, batch_results in DEFAULT_BATCH_PROCESSOR.stream_batches(
+            tasks, return_exceptions=True, name=f"{self.dex_name}_pools_streaming"
+        ):
+            logger.info(f"[{self.dex_name}] Processing batch {batch_num}/{total_batches} with {len(batch_results)} results")
+            
+            # Convert batch results to dict format (V3 returns pools, flatten to pair dict)
+            batch_dict = {}
+            for result in batch_results:
+                if isinstance(result, Exception):
+                    logger.debug(f"[{self.dex_name}] Expected exception in pool creation: {result}")
+                elif result and hasattr(result, 'address'):
+                    batch_dict[result.address] = result
+            
+            yield batch_num, batch_dict
 
     async def discover_new_pairs(self, from_block: int, to_block: int) -> List[DexPair]:
         """
@@ -185,7 +242,7 @@ class UniswapV3AdapterWrapper(DexAdapter):
                 to_block = from_block + 2000
             
             # Debug logging for troubleshooting
-            logger.warning(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
+            logger.info(f"[{self.dex_name}] Querying logs: factory={self.factory_address}, blocks={from_block}-{to_block}")
             
             # Ensure factory address is properly checksummed
             factory_address = self.w3.to_checksum_address(self.factory_address)
@@ -249,6 +306,7 @@ class EVMTokenDiscoveryService:
         self.w3: AsyncWeb3 = engine.w3
         self.config = config
         self.chain = config.CHAIN_NAME
+        self.network = config.NETWORK
 
         # adapters registry (dex_name -> DexAdapter)
         self.adapters: Dict[str, DexAdapter] = {}
@@ -262,7 +320,7 @@ class EVMTokenDiscoveryService:
 
         # cache manager (chain-aware)
         cache_dir = os.path.join(os.path.dirname(__file__), "cache", self.chain)
-        self.cache = CacheManager(cache_dir)
+        self.cache = CacheManager(cache_dir, self.network)
 
         # liquidity and concurrency settings
         self.min_liquidity_usd = Decimal("10000")
@@ -439,24 +497,81 @@ class EVMTokenDiscoveryService:
     # -------------------------
     async def discover_pairs_for_tokens_snapshot(self, tokens: List[str]):
         """
-        Use adapters' snapshot API to find pairs/pools for an input token list.
+        Use adapters' snapshot API to find pairs/pools for an input token list with streaming.
         tokens: list of checksum addresses (strings)
         """
-        # call adapters in parallel
-        tasks = []
-        for adapter in self.adapters.values():
-            tasks.append(adapter.get_pairs_for_tokens(tokens))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        logger.info(f"Starting streaming snapshot discovery for {len(tokens)} tokens across {len(self.adapters)} adapters")
 
-        # results: list of dicts (pair_address -> DexPair) or exceptions
-        for adapter, res in zip(self.adapters.values(), results):
-            dex = adapter.dex_name
-            if isinstance(res, Exception):
-                logger.error(f"snapshot failed for {dex}: {res}")
-                continue
-            # transform dict values into list of DexPair
-            pairs = list(res.values())
-            await self._process_discovered_pairs(dex, pairs)
+        # Create streaming tasks for each adapter with timeout protection
+        streaming_tasks = []
+        for adapter in self.adapters.values():
+            if hasattr(adapter, 'stream_pairs_for_tokens'):
+                # Use streaming method with timeout
+                task = asyncio.create_task(self._stream_adapter_results_with_timeout(adapter, tokens))
+                streaming_tasks.append(task)
+            else:
+                # Fallback to traditional method for adapters without streaming
+                task = asyncio.create_task(self._process_adapter_traditional_with_timeout(adapter, tokens))
+                streaming_tasks.append(task)
+
+        # Wait for all streaming tasks to complete with timeout protection
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*streaming_tasks, return_exceptions=True),
+                timeout=300.0  # 5 minute timeout for entire discovery
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Snapshot discovery timed out after 5 minutes, some results may be incomplete")
+
+        logger.info("Streaming snapshot discovery completed")
+    
+    async def _stream_adapter_results_with_timeout(self, adapter, tokens: List[str]):
+        """Stream results from a single adapter with timeout protection"""
+        try:
+            logger.info(f"[{adapter.dex_name}] Streaming snapshot discovery for {len(tokens)} tokens")
+            total_pairs_processed = 0
+
+            # Add timeout to the streaming operation
+            async def _stream_with_timeout():
+                async for batch_num, batch_results in adapter.stream_pairs_for_tokens(tokens):
+                    logger.info(f"[{adapter.dex_name}] Streaming batch {batch_num} results: {batch_results}")
+                    if batch_results:
+                        # Process batch immediately
+                        pairs = list(batch_results.values())
+                        await self._process_discovered_pairs(adapter.dex_name, pairs)
+                        total_pairs_processed += len(pairs)
+
+                        logger.debug(f"[{adapter.dex_name}] Processed batch {batch_num} with {len(pairs)} pairs (total: {total_pairs_processed})")
+
+            await asyncio.wait_for(_stream_with_timeout(), timeout=120.0)  # 2 minute timeout per adapter
+            logger.info(f"[{adapter.dex_name}] Streaming completed: {total_pairs_processed} pairs processed")
+
+        except asyncio.TimeoutError:
+            logger.warning(f"[{adapter.dex_name}] Streaming timed out after 2 minutes")
+        except Exception as e:
+            logger.error(f"[{adapter.dex_name}] Streaming snapshot failed: {e}")
+
+    async def _process_adapter_traditional_with_timeout(self, adapter, tokens: List[str]):
+        """Fallback to traditional processing for adapters without streaming with timeout"""
+        try:
+            # Add timeout to traditional processing
+            result = await asyncio.wait_for(
+                adapter.get_pairs_for_tokens(tokens),
+                timeout=60.0  # 1 minute timeout
+            )
+
+            if isinstance(result, Exception):
+                logger.error(f"[{adapter.dex_name}] Traditional snapshot failed: {result}")
+                return
+
+            pairs = list(result.values())
+            await self._process_discovered_pairs(adapter.dex_name, pairs)
+            logger.info(f"[{adapter.dex_name}] Traditional processing completed: {len(pairs)} pairs")
+
+        except asyncio.TimeoutError:
+            logger.warning(f"[{adapter.dex_name}] Traditional processing timed out after 1 minute")
+        except Exception as e:
+            logger.error(f"[{adapter.dex_name}] Traditional snapshot failed: {e}")
 
     # -------------------------
     # incremental discovery scanning logs (single block-range scan)
@@ -684,11 +799,26 @@ class EVMTokenDiscoveryService:
         Optionally filter by DEX.
         """
         token_address = self.w3.to_checksum_address(token_address).lower()
+        pairs = self.get_active_pairs(dex_name)
 
-        if dex_name:
-            pairs = self.active_pairs.get(dex_name, set())
-        else:
-            pairs = [p for dex_pairs in self.active_pairs.values() for p in dex_pairs]
+        # if dex_name:
+        #     pair_addresses = self.active_pairs.get(dex_name, set())
+        #     pairs_meta = self.pair_metadata.get(dex_name, {})
+        #     for pair_addr in pair_addresses:
+        #         if pair_addr in pairs_meta:
+        #             meta = pairs_meta[pair_addr]
+        #             pair = self._reconstruct_dexpair_from_meta(meta)
+        #             if pair:
+        #                 pairs.append(pair)
+        # else:
+        #     for dex_name, pair_addresses in self.active_pairs.items():
+        #         pairs_meta = self.pair_metadata.get(dex_name, {})
+        #         for pair_addr in pair_addresses:
+        #             if pair_addr in pairs_meta:
+        #                 meta = pairs_meta[pair_addr]
+        #                 pair = self._reconstruct_dexpair_from_meta(meta)
+        #                 if pair:
+        #                     pairs.append(pair)
 
         return [
             pair for pair in pairs

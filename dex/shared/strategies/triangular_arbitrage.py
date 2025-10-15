@@ -147,14 +147,12 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                 for dp in pairs_map.values():
                     token_pairs.append((dp.token_a.address.lower(), dp.token_b.address.lower()))
             else:
-                adapter_wrapper = self.token_discovery.adapters.get(dex_name)
-                logger.info(f"[{dex_name}] fetching pairs for tokens...")
                 token_addresses = self.token_discovery.get_discovered_token_addresses()
-                logger.info(f"[{dex_name}] fetched {len(token_addresses)} tokens")
                 # get pairs for tokens subset
-                pair_map = await adapter_wrapper.get_pairs_for_tokens(token_addresses[:100])
+                pair_map = [self.token_discovery.get_pairs_for_token(t, dex_name) for t in token_addresses]
+                pair_map = [p for sublist in pair_map for p in sublist if p is not None]
                 logger.info(f"[{dex_name}] fetched {len(pair_map)} pairs")
-                for dp in pair_map.values():
+                for dp in pair_map:
                     token_pairs.append((dp.token_a.address.lower(), dp.token_b.address.lower()))
         except Exception as e:
             logger.error(f"[{dex_name}] pair discovery fallback: {e}")
@@ -260,6 +258,10 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         while self.running:
             try:
                 paths = self.paths_by_dex.get(dex_name, [])[:200]  # limit per interval
+                if not paths:
+                    await asyncio.sleep(self.reconnect_delay)
+                    continue
+
                 token_pairs = []
                 for a, b, c in paths:
                     token_pairs.append((a, b))
@@ -268,7 +270,6 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
 
                 # dedupe token_pairs
                 token_pairs = list({(x, y) for x, y in token_pairs})
-
                 # call adapter to fetch multiple prices
                 if not token_pairs:
                     await asyncio.sleep(self.reconnect_delay)
@@ -286,7 +287,8 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                                 prices[f"{t0}/{t1}"] = p
                         except Exception:
                             continue
-
+                
+                logger.info(f"[{self.chain.title()}] [{dex_name}] Fetched {len(prices)} prices")
                 # write into cache as rates per path
                 now_ts = time.time()
                 for a, b, c in paths:
@@ -349,9 +351,9 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
                                     # Estimate profit in USD
                                     gas_cost = await self._estimate_arbitrage_gas_cost()
                                 else:
-                                    eth_price = await self._get_eth_price_usd()
+                                    eth_price = await self.adapters[dex_name].get_eth_price()
                                     gas = await self.engine.estimate_gas(tx_data)
-                                    gas_cost = gas/1e18 * eth_price
+                                    gas_cost = Decimal(gas/1e18) * eth_price
                                 gas_cost_usd += gas_cost
                                 profit_amount_usd = Decimal(str(self.config.MAX_TRADE_SIZE_ETH)) * profit_pct / 100
                                 net_profit_usd = profit_amount_usd - gas_cost_usd
@@ -635,13 +637,8 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
         """Estimate gas cost for arbitrage transaction"""
         try:
             # Get current gas price
-            gas_info = await self.engine.get_gas_price()
-            
-            if gas_info["type"] == "eip1559":
-                gas_price = gas_info["maxFeePerGas"]
-            else:
-                gas_price = gas_info["gasPrice"]
-            
+            gas_price    = await self.engine.get_gas_price()
+        
             # Estimate gas usage for cross-DEX arbitrage
             estimated_gas = 300000  # Conservative estimate for DEX arbitrage
             
@@ -650,7 +647,7 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
             gas_cost_eth = Decimal(gas_cost_wei) / Decimal(10**18)
             
             # Convert to USD (simplified - using ETH price from monitoring pairs)
-            eth_price_usd = await self._get_eth_price_usd()
+            eth_price_usd = await self.adapters.get("uniswap_v2").get_eth_price()
             gas_cost_usd = gas_cost_eth * eth_price_usd
             
             return gas_cost_usd
@@ -659,31 +656,31 @@ class TriangularArbitrageEngine(BaseArbitrageStrategy):
             logger.error(f"Error estimating gas cost: {e}")
             return Decimal("50")  # Fallback to $50 gas cost
     
-    async def _get_eth_price_usd(self) -> Decimal:
-        """Get real ETH price in USD from DEX contracts"""
-        try:
-            # WETH and USDC addresses on Ethereum mainnet
-            weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
-            usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
+    # async def _get_eth_price_usd(self) -> Decimal:
+    #     """Get real ETH price in USD from DEX contracts"""
+    #     try:
+    #         # WETH and USDC addresses on Ethereum mainnet
+    #         weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+    #         usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
             
-            # Try to get price from Uniswap V3 first (usually most accurate)
-            eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
-            if eth_price and eth_price > 0:
-                return eth_price
+    #         # Try to get price from Uniswap V3 first (usually most accurate)
+    #         eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
+    #         if eth_price and eth_price > 0:
+    #             return eth_price
             
-            # Fallback to Uniswap V2
-            eth_price = await self.adapters.get("uniswap_v2").get_token_price(weth_address, usdc_address)
-            if eth_price and eth_price > 0:
-                return eth_price
+    #         # Fallback to Uniswap V2
+    #         eth_price = await self.adapters.get("uniswap_v2").get_token_price(weth_address, usdc_address)
+    #         if eth_price and eth_price > 0:
+    #             return eth_price
             
-            # Look in cached prices as final fallback
-            for dex_cache in self.price_cache.values():
-                for pair_key, price_data in dex_cache.items():
-                    if "USDT" in pair_key or "USDC" in pair_key:
-                        return price_data["price"]
+    #         # Look in cached prices as final fallback
+    #         for dex_cache in self.price_cache.values():
+    #             for pair_key, price_data in dex_cache.items():
+    #                 if "USDT" in pair_key or "USDC" in pair_key:
+    #                     return price_data["price"]
             
-            # Default fallback price
-            return Decimal("3200.00")
+    #         # Default fallback price
+    #         return Decimal("3200.00")
             
         except Exception as e:
             logger.error(f"Error getting ETH price: {e}")

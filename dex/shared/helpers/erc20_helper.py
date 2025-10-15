@@ -16,6 +16,7 @@ class ERC20Helper:
         self.w3 = w3
         self.wallet_address = wallet_address
         self.abi = self.load_abi()
+        self.token_info_cache: Dict[str, Dict[str, Any]] = {}  # Cache token info
 
     def load_abi(self):
         import os
@@ -117,40 +118,66 @@ class ERC20Helper:
             logger.error(f"Error building approve transaction: {e}")
             return {}
     
-    @rate_limited()
     async def get_token_info(self, token_address: str) -> Dict[str, Any]:
-        """Get basic token information"""
+        """Get basic token information with caching"""
+        # Check cache first
+        if token_address in self.token_info_cache:
+            logger.debug(f"Token info cache hit for {token_address}")
+            return self.token_info_cache[token_address]
+
+        logger.debug(f"Fetching token info for {token_address}")
         try:
-            # chainId = await self.w3.eth.chain_id
-            # abi = await fetch_abi_with_chainId(chainId, token_address)
-            
             contract = self.w3.eth.contract(
                 address=Web3.to_checksum_address(token_address),
                 abi=self.abi
             )
+
+            # Make RPC calls concurrently to speed up
             try:
-                symbol = await contract.functions.symbol().call()
-            except Exception:
+                symbol_task = contract.functions.symbol().call()
+                decimals_task = contract.functions.decimals().call()
+                name_task = contract.functions.name().call()
+
+                # Gather all results with individual error handling
+                results = await asyncio.gather(
+                    symbol_task,
+                    decimals_task,
+                    name_task,
+                    return_exceptions=True
+                )
+                logger.debug(f"Token info RPC calls completed for {token_address}")
+
+                symbol = results[0] if not isinstance(results[0], Exception) else "Unknown"
+                decimals = results[1] if not isinstance(results[1], Exception) else 18
+                name = results[2] if not isinstance(results[2], Exception) else "???"
+            except Exception as e:
+                logger.debug(f"Error fetching token info for {token_address}: {e}")
                 symbol = "Unknown"
-            try:
-                decimals = await contract.functions.decimals().call()
-            except Exception:
                 decimals = 18
-            try:
-                name = await contract.functions.name().call()
-            except Exception:
                 name = "???"
-            
-            return {
+
+            token_info = {
                 "address": token_address,
                 "symbol": symbol,
                 "decimals": decimals,
                 "name": name
             }
-            
+
+            # Cache the result
+            self.token_info_cache[token_address] = token_info
+            return token_info
+
         except Exception as e:
             logger.error(f"Error getting token info: {e}")
-            return {}
+            # Return default info even on error
+            default_info = {
+                "address": token_address,
+                "symbol": "Unknown",
+                "decimals": 18,
+                "name": "???"
+            }
+            self.token_info_cache[token_address] = default_info
+            return default_info
     
     def encode_transfer_data(self, to_address: str, amount: int) -> str:
         """Encode transfer function call data"""

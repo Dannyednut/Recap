@@ -3,13 +3,13 @@ import logging
 import time
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Any
-from web3 import AsyncWeb3
+from web3.types import TxData
 from eth_abi.abi import encode
 from ...shared.interfaces.unified_adapter_interface import UnifiedV3AdapterInterface, STANDARD_V3_FEE_TIERS
 from ...shared.models.arbitrage_models import SwapQuote, Token, DexPair
 from ...shared.network_config import NetworkConfig
 from ...shared.abi_fetcher import get_contract_abi_with_fallback, get_contract_abi, fetch_contract_abi
-from ...shared.utils.rate_limiter import rate_limited, DEFAULT_BATCH_PROCESSOR
+from ...shared.utils.rate_limiter import dex_rate_limited, DEFAULT_BATCH_PROCESSOR
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,9 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         self.factory_address = self.dex_cfg["factory"]
         self.router_address = self.dex_cfg["router"]
         self.quoter_address = self.dex_cfg["quoter"]
+
+        self.WETH = self.cfg["tokens"].get("WETH", self.cfg["tokens"].get("WBNB", self.cfg['tokens'].get("WMATIC", None)))
+        self.USDC = self.cfg["tokens"].get("USDC", self.cfg["tokens"].get("USDT", self.cfg['tokens'].get("DAI", None)))
 
         # Fee tiers
         self.fee_tiers = STANDARD_V3_FEE_TIERS
@@ -113,9 +116,9 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
     # ----------------------------------------------------------------------
     # Pool discovery
     # ----------------------------------------------------------------------
-    @rate_limited()
+    @dex_rate_limited
     async def get_pool_address(self, token_a: str, token_b: str, fee: int) -> Optional[str]:
-        await self.initialize()
+        # Remove initialization call from rate-limited method to prevent deadlocks
         if not token_a or not token_b or not fee:
             return None
         key = (token_a, token_b, fee)
@@ -140,8 +143,11 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         await self.initialize()
         return await self.get_pool_address(token_a, token_b, fee)
     
-    async def get_pools_for_tokens(self, tokens: List[str]) -> Dict[Tuple[str, str], List[DexPair]]:
-        """Return all pools (with all fee tiers) for token pairs"""
+    async def get_pools_for_tokens(self, tokens: List[str], return_tasks: bool = False) -> Dict[Tuple[str, str], List[DexPair]]:
+        """Get pools for a list of tokens across all fee tiers
+        tokens: list of token addresses (strings)
+        return_tasks: if True, returns list of coroutine tasks instead of executing them
+        Returns: dict of (token_a, token_b) -> List[DexPair] or list of tasks if return_tasks=True"""
         await self.initialize()
         try:
             results: Dict[Tuple[str, str], List[DexPair]] = {}
@@ -153,18 +159,22 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                         task = self._make_dexpair_task(token_a, token_b, fee)
                         tasks.append(task)
 
+            # If return_tasks is True, return the tasks for external processing
+            if return_tasks:
+                return tasks
+
             # Use batch processor to avoid overwhelming RPC
-            dexpairs = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
-            for dp in dexpairs:
-                if isinstance(dp, DexPair):
-                    key = (dp.token_a.address, dp.token_b.address)
-                    results.setdefault(key, []).append(dp)
-                elif isinstance(dp, Exception):
-                    logger.debug(f"Expected exception in pool creation: {dp}")
-                elif dp is not None:
-                    logger.error(f"Unexpected result getting pool: {dp}")
-                # Skip None results silently as they indicate no pool exists
-                    
+            async for i, dexpairs in DEFAULT_BATCH_PROCESSOR.stream_batches(tasks, return_exceptions=True):
+                for dp in dexpairs:
+                    if isinstance(dp, DexPair):
+                        key = (dp.token_a.address, dp.token_b.address)
+                        results.setdefault(key, []).append(dp)
+                    elif isinstance(dp, Exception):
+                        logger.debug(f"Expected exception in pool creation: {dp}")
+                    elif dp is not None:
+                        logger.error(f"Unexpected result getting pool: {dp}")
+                    # Skip None results silently as they indicate no pool exists
+                        
             return results
         except Exception as e:
             logger.error(f"Error getting pools for tokens: {e}")
@@ -207,7 +217,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             logger.error(f"Error converting sqrt price: {e}")
             return Decimal("0")
 
-    
+    @dex_rate_limited
     async def get_token_price(self, token_a: str, token_b: str, fee: Optional[int] = None) -> Optional[Decimal]:
         """Get price of token_a in terms of token_b from Uniswap V3 pool"""
         try:
@@ -219,28 +229,28 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                 pool_address = await self.get_pool_address(token_a, token_b, fee_tier)
                 if not pool_address:
                     continue
-                    
+
                 slot0_data = await self._get_pool_slot0(pool_address)
                 if not slot0_data:
                     continue
-                    
+
                 sqrt_price_x96, _ = slot0_data
-                
+
                 # Get token order in pool
                 pool_contract = self.w3.eth.contract(address=pool_address, abi=self.pool_abi)
                 token0 = await pool_contract.functions.token0().call()
-                
+
                 # Convert sqrt price to actual price
                 price = self.sqrt_price_to_price(sqrt_price_x96)
-                
+
                 # Adjust price based on token order
                 if token0.lower() != token_a.lower():
                     price = Decimal("1") / price if price > 0 else Decimal("0")
-                    
+
                 return price
-                
+
             return None
-            
+
         except Exception as e:
             logger.error(f"Error getting price for {token_a}/{token_b}: {e}")
             return None
@@ -252,12 +262,9 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             slot0_data = await self._get_pool_slot0(pool_address)
             if not slot0_data:
                 return
-                
-            sqrt_price_x96, _ = slot0_data
-            
-            # Get token order in pool
-            pool_contract = self.w3.eth.contract(address=pool_address, abi=self.pool_abi)
 
+            sqrt_price_x96, _ = slot0_data
+    
             # Convert sqrt price to actual price
             price = self.sqrt_price_to_price(sqrt_price_x96)
                 
@@ -265,7 +272,18 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
         except Exception as e:
             logger.error(f"Error getting price for {pool_address}: {e}")
             return None
-        
+
+    async def get_eth_price(self) -> Optional[Decimal]:
+        """Get price of ETH in terms of USDC from Uniswap V3 pool"""
+        try:
+            pool_address = await self.get_pool_address(self.WETH, self.USDC, 3000)
+            if not pool_address:
+                return Decimal("4000.00")
+            return await self.get_pool_price(pool_address)
+        except Exception as e:
+            logger.error(f"Error getting ETH price: {e}")
+            return Decimal("4000.00")
+    
     async def get_price_impact(self, amount_in: Decimal, token_in: str, token_out: str, fee: int) -> Decimal:
         """Price impact for PancakeSwap V3"""
         try:
@@ -605,13 +623,13 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                         
                         # Estimate liquidity in USD (simplified)
                         # In production, you'd use price oracles
-                        liquidity_usd = float(liquidity) / 10**18 * 2000  # Rough estimate for Ethereum
+                        liquidity_usd = Decimal(liquidity) / 10**18 * 2000  # Rough estimate for Ethereum
                         
-                        total_liquidity_usd += Decimal(str(liquidity_usd))
+                        total_liquidity_usd += liquidity_usd
                         
                         best_pool_info[f"fee_{fee}"] = {
                             "pool_address": pool_address,
-                            "liquidity": float(liquidity),
+                            "liquidity": liquidity,
                             "liquidity_usd": liquidity_usd,
                             "fee_tier": fee / 10000,  # Convert to percentage
                             **pool_info
@@ -653,7 +671,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             logger.error(f"Error getting pool liquidity: {e}")
             return Decimal("0")
     
-    @rate_limited()
+    @dex_rate_limited
     async def _get_pool_info(self, pool_address: str) -> Dict[str, Any]:
         """Get additional pool information"""
         try:
@@ -668,16 +686,16 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                 return {
                     "token0": token0,
                     "token1": token1,
-                    "liquidity": liquidity,
+                    "liquidity": Decimal(liquidity),
                     "fee": fee,
-                    "sqrt_price_x96": sqrt_price,
-                    "sqrtPriceX96": sqrt_price,
+                    "sqrt_price_x96": Decimal(sqrt_price),
+                    "sqrtPriceX96": Decimal(sqrt_price),
                     "tick": tick,
                     "unlocked": True,  # Simplified
                     "type": "v3"
                 }
             return {}
-            
+
         except Exception as e:
             logger.error(f"Error getting pool info: {e}")
             return {}
@@ -804,9 +822,9 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
             logger.error(f"Error estimating V3 gas cost: {e}")
             return Decimal("10")  # Default $10 estimate
         
-    async def decode_swap(self, tx_input: str) -> Dict[str, Any]:
+    def decode_swap(self, tx: TxData) -> Dict[str, Any]:
         try:
-            func_obj, func_params = self.router_contract.decode_function_input(tx_input)
+            func_obj, func_params = self.router_contract.decode_function_input(tx.input)
             method = func_obj.fn_name
             token_in, token_out, fee, path, amount_in, recipient = None, None, None, [], Decimal(0), None
 
@@ -837,9 +855,12 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
                 fee = params["fee"] if "fee" in params else None
                 amount_in = Decimal(params.get("amountInMaximum", 0))
                 recipient = params["recipient"]
+            
+            else:
+                return {"error": "Unknown function name", "function": func_obj.fn_name}
 
             return {
-                "method": method,
+                "function": method,
                 "token_in": token_in,
                 "token_out": token_out,
                 "fee": fee,
@@ -873,7 +894,7 @@ class UniswapV3Adapter(UnifiedV3AdapterInterface):
 
     async def get_pool_state(self, pool, token_in=None, token_out=None):
         info = await self._get_pool_info(pool)
-        sqrt_price_x96 = info["sqrtPriceX96"]
+        sqrt_price_x96 = Decimal(info["sqrtPriceX96"])
         price_token1_per_token0 = (sqrt_price_x96 / (1 << 96)) ** 2
         liquidity = Decimal(info["liquidity"])
         token0 = info["token0"]

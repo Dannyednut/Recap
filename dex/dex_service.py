@@ -91,8 +91,8 @@ class MultiChainDEXService:
                 return False
             
             # Start stats reporter
-            stats_interval = self.config.get('global', {}).get('stats_interval', 60)
-            self.stats_task = asyncio.create_task(self._stats_reporter(stats_interval))
+            # stats_interval = self.config.get('global', {}).get('stats_interval', 60)
+            self.stats_task = asyncio.create_task(self._stats_reporter())
             
             self.is_running = True
             logger.info(f"DEX service started successfully using {self.orchestration_mode.value} layer")
@@ -293,7 +293,7 @@ class MultiChainDEXService:
             }
         }
     
-    async def _stats_reporter(self, interval: int = 60):
+    async def _stats_reporter(self, interval: int = 300):
         """Report statistics periodically"""
         while True:
             try:
