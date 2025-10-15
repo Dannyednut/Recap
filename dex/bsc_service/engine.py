@@ -49,7 +49,7 @@ class BSCEngine(BaseEngine):
             if self.config.PRIVATE_KEY:
                 self.account = Account.from_key(self.config.PRIVATE_KEY)
                 self.wallet_address = self.account.address
-                self.erc20_helper = ERC20Helper(self.w3, self.wallet_address)
+                self.erc20_helper = ERC20Helper(self.public_w3, self.wallet_address)
                 logger.info(f"BSC Wallet initialized: {self.wallet_address}")
             
             # Verify network

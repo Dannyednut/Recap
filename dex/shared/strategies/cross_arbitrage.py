@@ -232,7 +232,7 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
                     # Estimate profit in USD
                     gas_cost = await self._estimate_arbitrage_gas_cost()
                 else:
-                    eth_price = await self._get_eth_price_usd()
+                    eth_price = await dex.get_eth_price()
                     gas = await self.engine.estimate_gas(tx_data)
                     gas_cost = gas/1e18 * eth_price
                 trade_size_usd = Decimal(str(self.config.MAX_TRADE_SIZE_ETH)) * min_price
@@ -290,12 +290,7 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
         """Estimate gas cost for arbitrage transaction"""
         try:
             # Get current gas price
-            gas_info = await self.engine.get_gas_price()
-            
-            if gas_info["type"] == "eip1559":
-                gas_price = gas_info["maxFeePerGas"]
-            else:
-                gas_price = gas_info["gasPrice"]
+            gas_price = await self.engine.get_gas_price()
             
             # Estimate gas usage for cross-DEX arbitrage
             estimated_gas = 300000  # Conservative estimate for DEX arbitrage
@@ -305,7 +300,7 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
             gas_cost_eth = Decimal(gas_cost_wei) / Decimal(10**18)
             
             # Convert to USD (simplified - using ETH price from monitoring pairs)
-            eth_price_usd = await self._get_eth_price_usd()
+            eth_price_usd = await self.adapters.get("uniswap_v3").get_eth_price()
             gas_cost_usd = gas_cost_eth * eth_price_usd
             
             return gas_cost_usd
@@ -314,34 +309,34 @@ class CrossArbitrageEngine(BaseArbitrageStrategy):
             logger.error(f"Error estimating gas cost: {e}")
             return Decimal("50")  # Fallback to $50 gas cost
     
-    async def _get_eth_price_usd(self) -> Decimal:
-        """Get real ETH price in USD from DEX contracts"""
-        try:
-            weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
-            usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
+    # async def _get_eth_price_usd(self) -> Decimal:
+    #     """Get real ETH price in USD from DEX contracts"""
+    #     try:
+    #         weth_address = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+    #         usdc_address = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"
             
-            # Try to get price from Uniswap V3 first (usually most accurate)
-            eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
-            if eth_price and eth_price > 0:
-                return eth_price
+    #         # Try to get price from Uniswap V3 first (usually most accurate)
+    #         eth_price = await self.adapters.get("uniswap_v3").get_token_price(weth_address, usdc_address)
+    #         if eth_price and eth_price > 0:
+    #             return eth_price
             
-            # Fallback to Uniswap V2
-            eth_price = await self.adapters.get("uniswap_v2").get_token_price(weth_address, usdc_address)
-            if eth_price and eth_price > 0:
-                return eth_price
+    #         # Fallback to Uniswap V2
+    #         eth_price = await self.adapters.get("uniswap_v2").get_token_price(weth_address, usdc_address)
+    #         if eth_price and eth_price > 0:
+    #             return eth_price
             
-            # Look in cached prices as final fallback
-            for dex_cache in self.price_cache.values():
-                for pair_key, price_data in dex_cache.items():
-                    if "USDT" in pair_key or "USDC" in pair_key:
-                        return price_data["price"]
+    #         # Look in cached prices as final fallback
+    #         for dex_cache in self.price_cache.values():
+    #             for pair_key, price_data in dex_cache.items():
+    #                 if "USDT" in pair_key or "USDC" in pair_key:
+    #                     return price_data["price"]
             
-            # Default fallback price
-            return Decimal("3200.00")
+    #         # Default fallback price
+    #         return Decimal("3200.00")
             
-        except Exception as e:
-            logger.error(f"Error getting ETH price: {e}")
-            return Decimal("3200.00")
+    #     except Exception as e:
+    #         logger.error(f"Error getting ETH price: {e}")
+    #         return Decimal("3200.00")
     
     async def stop(self):
         """Stop price monitoring"""

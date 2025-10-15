@@ -9,8 +9,8 @@ from ...shared.interfaces.unified_adapter_interface import UnifiedV2AdapterInter
 from ...shared.network_config import NetworkConfig
 from ...shared.abi_fetcher import get_contract_abi_with_fallback, get_contract_abi
 from ...shared.models.arbitrage_models import SwapQuote, Token, DexPair
-from ...shared.utils.rate_limiter import rate_limited, DEFAULT_BATCH_PROCESSOR
-from web3.exceptions import Web3Exception
+from ...shared.utils.rate_limiter import dex_rate_limited, DEFAULT_BATCH_PROCESSOR
+from web3.types import TxData
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
         self.factory_address = self.dex_cfg["factory"]
         self.router_address = self.dex_cfg["router"]
         self.WETH = self.cfg["tokens"].get("WETH", self.cfg["tokens"].get("WBNB", self.cfg['tokens'].get("WMATIC", None)))
+        self.USDC = self.cfg["tokens"].get("USDC", self.cfg["tokens"].get("USDT", self.cfg['tokens'].get("DAI", None)))
 
         # ABIs (lazy load in initialize)
         self.factory_abi = None
@@ -105,9 +106,9 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
     # ----------------------------------------------------------------------
     # Pair discovery
     # ----------------------------------------------------------------------
-    @rate_limited()
+    @dex_rate_limited
     async def get_pair_address(self, token_a: str, token_b: str) -> Optional[str]:
-        await self.initialize()
+        # Remove initialization call from rate-limited method to prevent deadlocks
         key = (token_a, token_b, 3000)
         if key in self.pool_cache:
             return self.pool_cache[key]
@@ -142,10 +143,16 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
                 task = self._make_dexpair_task(token0_addr, token1_addr, pair_address)
                 tasks.append(task)
             
-            dexpair_results = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
-            for dp in dexpair_results:
-                if isinstance(dp, DexPair):
-                    results[dp.address] = dp
+            total_batches = (len(tasks) - 1) // DEFAULT_BATCH_PROCESSOR.batch_size + 1 if tasks else 0
+            async for i, dexpairs in DEFAULT_BATCH_PROCESSOR.stream_batches(tasks, return_exceptions=True, name="UniswapV2Adapter.get_all_pairs"):
+                logger.info(f"Processing batch {i}/{total_batches} with {len(dexpairs)} results from UniswapV2Adapter.get_all_pairs")
+                for dp in dexpairs:
+                    if isinstance(dp, DexPair):
+                        results[dp.address] = dp
+                    elif isinstance(dp, Exception):
+                        logger.debug(f"Expected exception in pool creation: {dp}")
+                    elif dp is not None:
+                        logger.error(f"Unexpected result getting pairs: {dp}")
             return results
         except Exception as e:
             logger.error(f"Error getting all pairs: {e}")
@@ -156,14 +163,17 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
                         task.close()
             return {}
 
-    async def get_pairs_for_tokens(self, tokens: List[str], limit: Optional[int] = None) -> Dict[str, DexPair]:
-        """Return all pairs that involve any token in the list"""
+    async def get_pairs_for_tokens(self, tokens: List[str], return_tasks: bool = False) -> Dict[str, DexPair]:
+        """
+        Get pairs for a list of tokens (snapshot API)
+        tokens: list of token addresses (strings)
+        return_tasks: if True, returns list of coroutine tasks instead of executing them
+        Returns: dict of pair_address -> DexPair or list of tasks if return_tasks=True
+        """
         await self.initialize()
         token_set = {t.lower() for t in tokens}
         try:
             total = await self.factory_contract.functions.allPairsLength().call()
-            if limit:
-                total = min(total, limit)
 
             tasks = []
             for i in range(total):
@@ -176,11 +186,19 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
                     task = self._make_dexpair_task(token0_addr, token1_addr, pair_address)
                     tasks.append(task)
             
-            dexpairs = await DEFAULT_BATCH_PROCESSOR.process_batches(tasks, return_exceptions=True)
+            # If return_tasks is True, return the tasks for external processing
+            if return_tasks:
+                return tasks
+            
             results: Dict[str, DexPair] = {}
-            for dp in dexpairs:
-                if isinstance(dp, DexPair):
-                    results[dp.address] = dp
+            async for i, dexpairs in DEFAULT_BATCH_PROCESSOR.stream_batches(tasks, return_exceptions=True):
+                for dp in dexpairs:
+                    if isinstance(dp, DexPair):
+                        results[dp.address] = dp
+                    elif isinstance(dp, Exception):
+                        logger.debug(f"Expected exception in pair creation: {dp}")
+                    elif dp is not None:
+                        logger.error(f"Unexpected result getting pairs: {dp}")
             return results
         except Exception as e:
             logger.error(f"Error getting pairs for tokens: {e}")
@@ -219,13 +237,14 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             r = await contract.functions.getReserves().call()
             return Decimal(r[0]), Decimal(r[1])
         except Exception as e:
-            logger.error(f"Error getting reserves: {e}")
+            logger.debug(f"Error getting reserves: {e}")
             return Decimal(0), Decimal(0)
     
 
     # ----------------------------------------------------------------------
     # others
     # ----------------------------------------------------------------------
+    @dex_rate_limited
     async def get_token_price(self, token_a: str, token_b: str) -> Optional[Decimal]:
         """Get price of token_a in terms of token_b from Uniswap V2 pool"""
         try:
@@ -234,17 +253,17 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             pair_address = await self.get_pair_address(token_a, token_b)
             if not pair_address:
                 return None
-                
+
             reserves = await self.get_reserves(token_a, token_b)
             if not reserves:
                 return None
-                
+
             reserve0, reserve1 = reserves
-            
+
             # Get token order in pair
             pair_contract = self.w3.eth.contract(address=pair_address, abi=self.pair_abi)
             token0 = await pair_contract.functions.token0().call()
-            
+
             # Calculate price based on token order
             if token0.lower() == token_a.lower():
                 # token_a is token0, token_b is token1
@@ -256,13 +275,20 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
                 if reserve1 == 0:
                     return None
                 price = Decimal(reserve0) / Decimal(reserve1)
-                
+
             return price
-            
+
         except Exception as e:
             logger.error(f"Error getting price for {token_a}/{token_b}: {e}")
             return None
     
+    async def get_eth_price(self) -> Optional[Decimal]:
+        try:
+            return await self.get_token_price(self.WETH, self.USDC)
+        except Exception as e:
+            logger.error(f"Error getting ETH price: {e}")
+            return Decimal("4000.00")
+
     # async def get_pair_price(self, pair_address: str) -> Optional[Decimal]:
     #     """Get price of token_a in terms of token_b from Uniswap V2 pool"""
     #     try:  
@@ -560,14 +586,14 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             
             # Estimate liquidity in USD (simplified)
             # In production, you'd use price oracles
-            liquidity_usd = (float(reserve0) + float(reserve1)) / 10**18 * 1000  # Rough estimate
+            liquidity_usd = (Decimal(reserve0) + Decimal(reserve1)) / 10**18 * 1000  # Rough estimate
             
             return {
                 "liquidity_usd": liquidity_usd,
-                "volume_24h": liquidity_usd * 0.1,  # Estimate 10% of liquidity as daily volume
+                "volume_24h": liquidity_usd * Decimal(0.1),  # Estimate 10% of liquidity as daily volume
                 "pair_address": pool_address,
-                "reserve0": float(reserve0),
-                "reserve1": float(reserve1),
+                "reserve0": Decimal(reserve0),
+                "reserve1": Decimal(reserve1),
                 "token0": token0,
                 "token1": token1,
                 "fee_tier": 0.003,  # V2 has fixed 0.3% fee
@@ -617,36 +643,40 @@ class UniswapV2Adapter(UnifiedV2AdapterInterface):
             logger.error(f"Error estimating V2 gas cost: {e}")
             return Decimal("8")  # Default $8 estimate
         
-    def decode_swap(self, tx_input):
+    def decode_swap(self, tx: TxData):
         """Fetches a transaction and decodes its input data."""
         try:
-            func_obj, params = self.router_contract.decode_function_input(tx_input)
+            func_obj, params = self.router_contract.decode_function_input(tx.input)
 
             if func_obj.fn_name in ['swapExactTokensForTokens', 'swapTokensForExactTokens', 'swapExactTokensForTokensSupportingFeeOnTransferTokens']:
                 swap_params = params
                 token_in = params['path'][0]
                 token_out = params['path'][-1]
-                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
+                amount_in = params['amountIn'] if 'amountIn' in params else params.get('amountInMax', 0)
+                amount_out = params['amountOut'] if 'amountOut' in params else params.get('amountOutMin', 0)
 
             elif func_obj.fn_name in ['swapExactETHForTokens', 'swapETHForExactTokens', 'swapExactETHForTokensSupportingFeeOnTransferTokens']:
                 swap_params = params
                 token_in = self.WETH
                 token_out = params['path'][-1]
-                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
+                amount_in = tx.value
+                amount_out = params['amountOut'] if 'amountOut' in params else params.get('amountOutMin', 0)
 
             elif func_obj.fn_name in ['swapExactTokensForETH', 'swapTokensForExactETH', 'swapExactTokensForETHSupportingFeeOnTransferTokens']:
                 swap_params = params
                 token_in = params['path'][0]
                 token_out = self.WETH
-                amount_in = params['amountIn'] if 'amountIn' in params else params['amountInMax']
+                amount_in = params['amountIn'] if 'amountIn' in params else params.get('amountInMax', 0)
+                amount_out = params['amountOut'] if 'amountOut' in params else params.get('amountOutMin', 0)
 
             else:
-                return None
+                return {"error": "Unknown function name", "function": func_obj.fn_name}
             return {
                 "function": func_obj.fn_name,
                 "token_in": token_in,
                 "token_out": token_out,
                 "amount_in": amount_in,
+                "amount_out": amount_out,
                 "raw_params": swap_params
             }
         except Exception as e:

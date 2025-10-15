@@ -7,6 +7,7 @@ from dex.shared.protocols.protocol_manager import ProtocolManager
 from dex.shared.token_discovery import EVMTokenDiscoveryService
 from dex.shared.executors.contract_executor import ContractExecutor
 import asyncio
+from decimal import Decimal
 
 config = EthereumConfig()
 engine = EthereumEngine(config)
@@ -22,7 +23,6 @@ class AdapterTest:
         self.engine = engine
         self.adapterV3 = UniswapV3Adapter(self.engine, config.CHAIN_NAME, "uniswap_v3")
         self.adapterV2 = UniswapV2Adapter(self.engine, config.CHAIN_NAME, "uniswap_v2")
-        self.triangular_arbitrage_engine = TriangularArbitrageEngine(self.engine, config, self.adapterV3, self.adapterV2)
 
     async def test_get_token_decimals(self):
         await self.adapterV3.initialize()
@@ -59,11 +59,16 @@ class AdapterTest:
     async def test_decode_swap_v2(self):
         await self.adapterV2.initialize()
         tx = await self.engine.get_transaction("0xd0e9aa8e096e65166624bfc59268d615e8cbde11eadff3920996f341312cde1b")
-        swap_info = self.adapterV2.decode_swap(tx['input'])
+        swap_info = self.adapterV2.decode_swap(tx)
         if swap_info:
             print(f"Swap Info: {swap_info}")
         else:
             print("No swap info found")
+    
+    async def test_get_token_decimals_v2(self):
+        await self.adapterV2.initialize()
+        decimals = await self.adapterV2.get_token_decimals("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14")
+        print(f"Token Decimals: {decimals}")
 
     
 class TriangularArbitrageTest:
@@ -113,17 +118,18 @@ class TriangularArbitrageTest:
 
 async def main():
     await engine.initialize()
-    triangular_arbitrage_test = TriangularArbitrageTest(engine)
-    await triangular_arbitrage_test.test_initialize()
-    await triangular_arbitrage_test.test_discover_all_adapter_paths()
-    # adapter_test = AdapterTest(engine)
+    # triangular_arbitrage_test = TriangularArbitrageTest(engine)
+    # await triangular_arbitrage_test.test_initialize()
+    # await triangular_arbitrage_test.test_discover_all_adapter_paths()
+    adapter_test = AdapterTest(engine)
     # await adapter_test.test_get_token_decimals()
     # await adapter_test.test_get_pool_address()
     # await adapter_test.test_get_pools_for_tokens()
     # await adapter_test.test_make_dexpair_task()
     # await adapter_test.test_get_pool_info()
     # await adapter_test.test_decode_swap()
-    # await adapter_test.test_decode_swap_v2()
+    await adapter_test.test_get_token_decimals_v2()
 
 if __name__ == "__main__":
+    # asyncio.run(main())
     asyncio.run(main())
